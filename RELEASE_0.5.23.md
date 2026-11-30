@@ -9,7 +9,12 @@
 - 指定的標註白字 #FFFFFF 對預設紅底 #FF3B30 約為 3.55:1。截取工具列標示文字色的黑色 A 圖示對白色色塊為 21:1。
 - 以 Windows 免安裝 EXE 實測。截取畫面的圓形與圓角矩形編號，預設色塊、數字皆為白色。主編輯器保留兩個截取標註的白字，另新建兩種編號也顯示白字。四個物件儲存至 JSON 後皆為 #FFFFFF。測試後以 SHA-256 確認 262 份原有應用程式資料均已還原。
 
-## 測試版下載
+## 正式版下載
+
+- [Windows 免安裝正式版 EXE](https://github.com/harmonica80/captureflow/releases/download/v0.5.23/CaptureFlow-portable.exe) · [GitHub 正式發佈頁](https://github.com/harmonica80/captureflow/releases/tag/v0.5.23)
+- 已實際下載公開版並比對 SHA-256，與通過 Windows 實測的 EXE 一致。下載無須登入。
+
+## 測試版建置紀錄
 
 - [Windows 免安裝測試版 ZIP](https://github.com/harmonica80/captureflow/actions/runs/46453452116/artifacts/15396441521) · [GitHub Actions 建置紀錄](https://github.com/harmonica80/captureflow/actions/runs/46453452116)
 - GitHub 下載需要登入，成品保存至 2027 年 2 月 28 日 23:42（臺灣時間）。
