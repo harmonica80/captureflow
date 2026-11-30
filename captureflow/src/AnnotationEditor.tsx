@@ -582,7 +582,7 @@ export default function AnnotationEditor({
       initialObjects.reduce((next, object) => object.type === "number" ? Math.max(next, object.number + 1) : next, 1)),
     [numberSize, setNumberSize] = useState(40),
     [numberBackground, setNumberBackground] = useState("#ff3b30"),
-    [numberLabelColor, setNumberLabelColor] = useState<string | null>(null),
+    [numberLabelColor, setNumberLabelColor] = useState<string | null>("#ffffff"),
     [mosaicBlock, setMosaicBlock] = useState(18),
     [loading, setLoading] = useState(true),
     [saving, setSaving] = useState(false),

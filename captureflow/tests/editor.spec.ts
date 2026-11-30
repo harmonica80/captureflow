@@ -21,7 +21,7 @@ test.beforeEach(async ({ page }) => {
       invoke: async (command: string, args: any = {}) => {
         w.qa.calls.push({ command, args });
         switch (command) {
-          case "plugin:app|version": return "0.5.22";
+          case "plugin:app|version": return "0.5.23";
           case "get_settings": return { captureShortcut: "Alt+Shift+A", historyLimit: 20, language: "zh-TW", defaultSaveDirectory: "", launchAtStartup: false };
           case "list_monitors": return [{ deviceName: "DISPLAY1" }];
           case "list_capture_history": return w.qa.history;
@@ -252,6 +252,21 @@ test("the close dialog keeps three buttons in one row and quit awaits the latest
   await page.getByRole("button", { name: "結束應用程式", exact: true }).click();
   await expect.poll(() => page.evaluate(() => (window as any).qa.calls.at(-1).command)).toBe("plugin:window|destroy");
   expect(await page.evaluate(() => (window as any).qa.saved.at(-1).objects.length)).toBe(1);
+});
+
+test("both new number shapes default to white text", async ({ page }) => {
+  const stages = page.locator(".annotation-stage svg");
+  for (const [index, name] of ["序號", "圓角矩形編號"].entries()) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect(page.getByLabel("文字色", { exact: true })).toHaveValue("#ffffff");
+    const box = (await stages.boundingBox())!;
+    await page.mouse.click(box.x + box.width * (0.3 + index * 0.3), box.y + box.height * 0.5);
+    const badge = page.locator('[data-object-type="number"]').nth(index);
+    await expect(badge.locator("text")).toHaveText(String(index + 1));
+    await expect(badge.locator("text")).toHaveAttribute("fill", "#ffffff");
+  }
+  await expect.poll(() => page.evaluate(() => (window as any).qa.saved.at(-1)?.objects))
+    .toMatchObject([{ shape: "circle", labelColor: "#ffffff" }, { shape: "roundedRectangle", labelColor: "#ffffff" }]);
 });
 
 test("a number retains explicitly chosen colors even when both are identical", async ({ page }) => {

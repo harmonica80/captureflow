@@ -2113,7 +2113,7 @@ mod platform {
             current_color: 0x0030_3BFF,
             color_target: None,
             number_background: ANNOTATION_COLORS[0],
-            number_label_color: None,
+            number_label_color: Some(0x00FF_FFFF),
             text_outline_color: 0x00FF_FFFF,
             text_outline_width: 1,
             text_input: None,
