@@ -98,6 +98,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var draft:J?,done=false
     var lastScrollTime:TimeInterval=0,wheelAccumulator:CGFloat=0
     var stitched:CGImage?,previous:CGImage?
+    var scrollBusy=false
     var windows=[CGRect](),hoverWindow:CGRect?
     var colorTarget:String?
     var textField:NSTextField?,textIndex:Int?,textReplace=false
@@ -597,6 +598,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     override func scrollWheel(with event:NSEvent) {
         let now=ProcessInfo.processInfo.systemUptime
         if longActive {
+            if scrollBusy{return}
             if event.scrollingDeltaY < -0.1 && now-lastScrollTime>0.6 && now-event.timestamp<0.3 {lastScrollTime=now;captureNext()}
             return
         }
@@ -924,26 +926,44 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         needsDisplay=true
     }
     func captureNext() {
-        guard let r=selection,let previous=previous,let stitched=stitched else{return}
+        guard !scrollBusy,let r=selection,previous != nil,stitched != nil else{return}
         let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
         guard AXIsProcessTrustedWithOptions(options) else {
             message(t("請在系統設定允許 CaptureFlow 輔助使用，再重試","Allow Accessibility for CaptureFlow in System Settings, then retry"));return
         }
+        scrollBusy=true
+        let origin=CGPoint(x:(desktop.minX+r.midX)/scale,y:(desktop.minY+r.midY)/scale)
+        // Let the scroll fall through to the app underneath: the overlay must not
+        // receive it even if the window server has not yet removed the window.
+        // Each step runs from the run loop so the hide is flushed before we scroll.
+        overlay.ignoresMouseEvents=true;overlay.orderOut(nil)
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.15) {
+            CGWarpMouseCursorPosition(origin)
+            let source=CGEventSource(stateID:.hidSystemState)
+            if let wheel=CGEvent(scrollWheelEvent2Source:source,units:.pixel,wheelCount:1,
+                wheel1:-Int32(max(20,r.height/self.scale*0.45)),wheel2:0,wheel3:0) {
+                wheel.location=origin;wheel.post(tap:.cghidEventTap)
+            }
+            DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {self.finishScroll(r)}
+        }
+    }
+    func finishScroll(_ r:CGRect) {
+        defer {
+            overlay.ignoresMouseEvents=false;overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self)
+            NSApp.activate(ignoringOtherApps:true);scrollBusy=false;needsDisplay=true
+        }
+        guard let previous=previous,let stitched=stitched else{return}
         let path=NSTemporaryDirectory()+"captureflow-scroll-"+UUID().uuidString+".png"
         defer{try? FileManager.default.removeItem(atPath:path)}
-        let origin=CGPoint(x:(desktop.minX+r.midX)/scale,y:(desktop.minY+r.midY)/scale)
-        overlay.orderOut(nil)
-        defer{overlay.makeKeyAndOrderFront(nil);needsDisplay=true}
-        Thread.sleep(forTimeInterval:0.08);CGWarpMouseCursorPosition(origin)
-        guard let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,
-            wheel1:-Int32(max(20,r.height/scale*0.45)),wheel2:0,wheel3:0) else{return}
-        wheel.location=origin;wheel.post(tap:.cghidEventTap);Thread.sleep(forTimeInterval:0.5)
         do {
             let global=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
             let captured=try systemCapture(global,path)
             let current=try sized(captured,CGSize(width:previous.width,height:previous.height))
             let shared=try overlap(previous,current)
-            if shared<current.height {self.stitched=try appendImage(stitched,current,shared)}
+            if shared>=current.height {
+                message(t("畫面沒有捲動：請確認框選範圍內是可捲動的內容，或已到底","Nothing scrolled: select scrollable content, or the end was reached"));return
+            }
+            self.stitched=try appendImage(stitched,current,shared)
             self.previous=current
             // Keep the viewport in sync with the underlying page.
             let ctx=try context(displayed.width,displayed.height)
