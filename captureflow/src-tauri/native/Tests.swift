@@ -36,7 +36,9 @@ func renderingTests()throws->J {
     let request:J=["virtualDesktop":["x":-100,"y":0,"width":900,"height":500],"scale":1,
         "imagePath":temp+"/desktop.png","outputPath":temp+"/selection.png","previewPath":temp+"/preview.png",
         "preferencesPath":temp+"/preferences.json","english":false]
+    try saveJSON(["number":99],temp+"/preferences.json")
     let canvas=try SelectorView(request)
+    try check(canvas.numberValue==1,"each capture starts a new number sequence")
     canvas.selection=CGRect(x:100,y:80,width:600,height:320)
     canvas.objects=[
         ["id":"rect","type":"rectangle","x":130,"y":100,"width":70,"height":50,"color":"#ff3b30","strokeWidth":4],

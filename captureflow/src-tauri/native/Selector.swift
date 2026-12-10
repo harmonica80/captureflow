@@ -45,7 +45,7 @@ final class SelectorView:NSView {
         ink=str(preferences,"color","#ff3b30");lineStyle=str(preferences,"lineStyle","solid")
         labelAutomatic=b(preferences,"labelAutomatic");labelInk=labelAutomatic ? nil : str(preferences,"labelColor","#ffffff")
         size=max(1,min(40,n(preferences,"strokeWidth",3)));fontSize=max(8,min(240,n(preferences,"fontSize",32)))
-        numberSize=max(12,min(160,n(preferences,"numberSize",32)));numberValue=max(1,Int(n(preferences,"number",1)))
+        numberSize=max(12,min(160,n(preferences,"numberSize",32)));numberValue=1
         radius=max(0,n(preferences,"radius"));outline=max(0,min(10,n(preferences,"outline",1)))
         if let initial=request["initialSelection"] as? J {
             selection=rect(initial).offsetBy(dx:-desktop.minX,dy:-desktop.minY)
@@ -342,7 +342,9 @@ final class SelectorView:NSView {
         NSColor.black.withAlphaComponent(0.48).setFill()
         if let r=selection {
             let local=r.applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
-            let shade=NSBezierPath(rect:bounds);shade.appendRect(local);shade.windingRule = .evenOdd;shade.fill()
+            let shade=NSBezierPath(rect:bounds)
+            shade.append(NSBezierPath(roundedRect:local,xRadius:radius/scale,yRadius:radius/scale))
+            shade.windingRule = .evenOdd;shade.fill()
             NSGraphicsContext.saveGraphicsState()
             NSBezierPath(roundedRect:local,xRadius:radius/scale,yRadius:radius/scale).addClip()
             NSGraphicsContext.current?.cgContext.scaleBy(x:1/scale,y:1/scale)
