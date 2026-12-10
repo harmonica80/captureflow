@@ -224,7 +224,9 @@ func startup(_ request:J)throws->J {
     }
     return ["enabled":b(request,"enabled")]
 }
+var performedChecks=0
 func check(_ condition:Bool,_ message:String)throws {
+    performedChecks+=1
     if !condition {throw NativeError.message("self-test: "+message)}
 }
 func selfTest()throws->J {
@@ -246,5 +248,18 @@ func selfTest()throws->J {
     try check(hitObject(object,CGPoint(x:50,y:50),4),"curved arrow hit testing")
     let number=numberInk(nil,"#ffffff")
     try check(number == "#111111","automatic number contrast")
-    return ["passed":true,"checks":8]
+    return ["passed":true,"checks":performedChecks]
+}
+func applicationState(_ request:J)throws->J {
+    let pid=Int(n(request,"processId"))
+    let raw=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [J] ?? []
+    let windows=raw.filter{($0[kCGWindowOwnerPID as String] as? Int)==pid}.compactMap{item->J? in
+        guard let dictionary=item[kCGWindowBounds as String] as? NSDictionary,
+              let bounds=CGRect(dictionaryRepresentation:dictionary) else{return nil}
+        return ["bounds":box(bounds),"layer":item[kCGWindowLayer as String] ?? 0]
+    }
+    guard windows.contains(where:{rect($0["bounds"]).width>=800 && rect($0["bounds"]).height>=500}) else {
+        throw NativeError.message("Mac 主程式未顯示預期的主要視窗。")
+    }
+    return ["passed":true,"processId":pid,"windows":windows]
 }

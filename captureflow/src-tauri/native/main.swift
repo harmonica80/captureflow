@@ -15,6 +15,7 @@ do {
         let app=NSApplication.shared
         app.setActivationPolicy(.prohibited)
         switch mode {
+        case "application-state":emit(try applicationState(request))
         case "monitors":emit(try screenInfo())
         case "snapshot":emit(try snapshot(request))
         case "diagnostics":emit(try diagnostics())

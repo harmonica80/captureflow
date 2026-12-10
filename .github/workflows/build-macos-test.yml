@@ -48,17 +48,22 @@ jobs:
           CAPTUREFLOW_QA_DIR="$PWD/test-results/mac-native" "src-tauri/binaries/captureflow-native-${{ matrix.target }}" ui-test > native-ui-test.log
           cat native-ui-test.log
 
-      - uses: actions/upload-artifact@v4
-        if: always()
-        with:
-          name: CaptureFlow-mac-qa-${{ matrix.arch }}
-          path: |
-            captureflow/test-results/mac-native/
-            captureflow/native-ui-test.log
-          if-no-files-found: ignore
       - run: npm ci
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: npm run tauri -- build --target ${{ matrix.target }} --bundles app
+      - name: Launch packaged application and verify its main window
+        run: |
+          APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/CaptureFlow.app"
+          "$APP/Contents/MacOS/captureflow" > native-app-smoke.log 2>&1 &
+          CAPTUREFLOW_PID=$!
+          trap 'kill "$CAPTUREFLOW_PID" 2>/dev/null || true' EXIT
+          sleep 8
+          kill -0 "$CAPTUREFLOW_PID"
+          printf '{"processId":%s}\n' "$CAPTUREFLOW_PID" | "$APP/Contents/MacOS/captureflow-native" application-state
+          kill "$CAPTUREFLOW_PID"
+          wait "$CAPTUREFLOW_PID" || true
+          trap - EXIT
+          cat native-app-smoke.log
       - name: Test native Rust geometry and persistence
         run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --release --lib
       - name: Verify and archive application
@@ -79,3 +84,12 @@ jobs:
           name: CaptureFlow-mac-test-${{ matrix.arch }}
           path: captureflow/release/
           if-no-files-found: error
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CaptureFlow-mac-qa-${{ matrix.arch }}
+          path: |
+            captureflow/test-results/mac-native/
+            captureflow/native-ui-test.log
+            captureflow/native-app-smoke.log
+          if-no-files-found: ignore

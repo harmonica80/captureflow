@@ -70,13 +70,27 @@ func renderingTests()throws->J {
         if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-toolbar.png"))}
     }
     try check(canvas.toolbar.contentView!.subviews.allSatisfy{$0.frame.minY>=0},"toolbar must not clip controls")
+    let count=canvas.objects.count
+    canvas.buttons["rectangle"]?.performClick(nil)
+    try check(canvas.tool=="rectangle","toolbar button action must select the rectangle tool")
+    func event(_ type:NSEvent.EventType,_ p:CGPoint)->NSEvent {
+        NSEvent.mouseEvent(with:type,location:CGPoint(x:p.x/canvas.scale,y:canvas.bounds.height-p.y/canvas.scale),
+            modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:canvas.overlay.windowNumber,
+            context:nil,eventNumber:1,clickCount:1,pressure:1)!
+    }
+    canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:250,y:260)))
+    canvas.mouseDragged(with:event(.leftMouseDragged,CGPoint(x:330,y:300)))
+    canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:330,y:300)))
+    try check(canvas.objects.count==count+1 && str(canvas.objects.last!,"type")=="rectangle","native pointer events create an editable rectangle")
+    canvas.undoAction(nil);try check(canvas.objects.count==count,"native undo restores preceding document")
+    canvas.redoAction(nil);try check(canvas.objects.count==count+1,"native redo restores the new annotation")
     canvas.overlay.orderOut(nil);canvas.toolbar.orderOut(nil)
 
     let sticker=try StickerController(["record":["id":101,"imagePath":temp+"/preview.png",
         "projectPath":temp+"/sample.captureflow.json","x":40,"y":40,"width":300,"height":160,
         "opacity":200,"locked":false,"clickThrough":false]])
-    sticker.toggleLock(nil);try check(sticker.locked,"sticker lock")
-    sticker.togglePass(nil);try check(sticker.window.ignoresMouseEvents,"sticker click-through")
+    sticker.lockButton.performClick(nil);try check(sticker.locked,"sticker lock")
+    sticker.passButton.performClick(nil);try check(sticker.window.ignoresMouseEvents,"sticker click-through")
     sticker.togglePass(nil);sticker.toggleLock(nil)
     let before=sticker.window.frame.width;sticker.zoom(1.08)
     try check(sticker.window.frame.width>before,"sticker resize")
@@ -87,5 +101,5 @@ func renderingTests()throws->J {
         if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-sticker-toolbar.png"))}
     }
     sticker.shutdown()
-    return ["passed":true,"checks":18]
+    return ["passed":true,"checks":performedChecks]
 }
