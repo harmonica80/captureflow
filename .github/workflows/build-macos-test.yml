@@ -3,6 +3,9 @@ on:
   workflow_dispatch:
   push:
     branches: [codex/macos-test]
+permissions:
+  contents: read
+  actions: read
 jobs:
   build-macos:
     strategy:
@@ -35,15 +38,39 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             captureflow/src-tauri/target
-          key: mac-native-${{ matrix.target }}-${{ hashFiles('captureflow/src-tauri/Cargo.lock') }}
+          key: mac-native-${{ matrix.target }}-${{ hashFiles('captureflow/src-tauri/Cargo.lock') }}-${{ hashFiles('captureflow/src-tauri/src/*.rs', 'captureflow/src/*.tsx', 'captureflow/src/*.ts', 'captureflow/src-tauri/tauri*.json') }}
           restore-keys: mac-native-${{ matrix.target }}-
+      - uses: actions/cache@v4
+        with:
+          path: captureflow/src-tauri/binaries
+          key: mac-helper-${{ matrix.target }}-${{ hashFiles('captureflow/src-tauri/native/*.swift') }}
+      - name: Reuse matching validated native component
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p src-tauri/binaries
+          BIN="src-tauri/binaries/captureflow-native-${{ matrix.target }}"
+          NATIVE_TREE=$(git rev-parse HEAD:captureflow/src-tauri/native)
+          if [ ! -x "$BIN" ] && [ "$NATIVE_TREE" = "3cceeb07562a81c7f5d2d39490a5bacaaff8a8fb" ]; then
+            if gh run download 48462989862 --repo "$GITHUB_REPOSITORY" --name "CaptureFlow-mac-test-${{ matrix.arch }}" --dir .native-reuse; then
+              ZIP=$(find .native-reuse -name '*.zip' -print -quit)
+              if [ -n "$ZIP" ]; then
+                unzip -p "$ZIP" CaptureFlow.app/Contents/MacOS/captureflow-native > "$BIN"
+                chmod +x "$BIN"
+                if ! codesign --verify --strict "$BIN"; then rm -f "$BIN"; fi
+              fi
+            fi
+          fi
       - name: Build and test native Mac component
         run: |
           mkdir -p src-tauri/binaries
           ARCH=$(echo "${{ matrix.target }}" | cut -d- -f1)
           if [ "$ARCH" = "aarch64" ]; then ARCH=arm64; fi
-          swiftc -O -target "$ARCH-apple-macos12.0" -framework AppKit -framework Vision -framework CoreGraphics -framework CoreImage -framework ApplicationServices src-tauri/native/*.swift -o "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
-          codesign --force --sign - "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
+          BIN="src-tauri/binaries/captureflow-native-${{ matrix.target }}"
+          if [ ! -x "$BIN" ]; then
+            swiftc -O -target "$ARCH-apple-macos12.0" -framework AppKit -framework Vision -framework CoreGraphics -framework CoreImage -framework ApplicationServices src-tauri/native/*.swift -o "$BIN"
+            codesign --force --sign - "$BIN"
+          fi
           "src-tauri/binaries/captureflow-native-${{ matrix.target }}" self-test
           CAPTUREFLOW_QA_DIR="$PWD/test-results/mac-native" "src-tauri/binaries/captureflow-native-${{ matrix.target }}" ui-test > native-ui-test.log
           cat native-ui-test.log
@@ -84,6 +111,7 @@ jobs:
           name: CaptureFlow-mac-test-${{ matrix.arch }}
           path: captureflow/release/
           if-no-files-found: error
+          overwrite: true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
@@ -93,3 +121,4 @@ jobs:
             captureflow/native-ui-test.log
             captureflow/native-app-smoke.log
           if-no-files-found: ignore
+          overwrite: true

@@ -536,3 +536,17 @@ test("Mac exposes all displays and fonts, supports Command undo, and protects te
   await input.press("Meta+z");
   await expect(page.locator("[data-object-id]")).toHaveCount(1);
 });
+
+test("Mac update checks never offer a Windows-only release", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true }));
+  const endpoint = "https://api.github.com/repos/harmonica80/captureflow/releases/latest";
+  await page.route(endpoint, route => route.fulfill({ json: { tag_name: "v0.5.25", assets: [{name: "CaptureFlow-portable.exe"}] } }));
+  await page.reload();
+  await page.getByRole("button", { name: "檢查", exact: true }).click();
+  await expect(page.locator(".footer-version")).toContainText("目前沒有 Mac 正式更新");
+  await expect(page.locator(".footer-version.has-update")).toHaveCount(0);
+  await page.unroute(endpoint);
+  await page.route(endpoint, route => route.fulfill({ json: { tag_name: "v0.5.25", assets: [{name: "CaptureFlow-macos.dmg"}] } }));
+  await page.getByRole("button", { name: "檢查", exact: true }).click();
+  await expect(page.locator(".footer-version.has-update")).toContainText("v0.5.25");
+});

@@ -1,4 +1,5 @@
 import "./App.css";
+import { isNewerVersion, hasMacApplication } from "./versionUpdates";
 import AnnotationEditor, { type AnnotationObject, type EditableStickerDocument, type EditorHandle } from "./AnnotationEditor";
 import { getVersion } from "@tauri-apps/api/app";
 import { invoke } from "@tauri-apps/api/core";
@@ -59,18 +60,8 @@ const RELEASES_URL = "https://github.com/harmonica80/captureflow/releases";
 const LATEST_RELEASE_API =
   "https://api.github.com/repos/harmonica80/captureflow/releases/latest";
 type Language = "zh-TW" | "en";
-type UpdateStatus = "idle" | "checking" | "current" | "error";
+type UpdateStatus = "idle" | "checking" | "current" | "platformUnavailable" | "error";
 
-function isNewerVersion(latest: string, current: string) {
-  const latestParts = latest.split(".").map((part) => Number(part) || 0);
-  const currentParts = current.split(".").map((part) => Number(part) || 0);
-  const length = Math.max(latestParts.length, currentParts.length);
-  for (let index = 0; index < length; index += 1) {
-    const difference = (latestParts[index] || 0) - (currentParts[index] || 0);
-    if (difference !== 0) return difference > 0;
-  }
-  return false;
-}
 
 const copy = {
   "zh-TW": {
@@ -90,6 +81,7 @@ const copy = {
     start: "開始框選", closeTitle: "關閉 CaptureFlow", closeQuestion: "您要最小化視窗還是結束應用程式？",
     minimize: "最小化視窗", quit: "結束應用程式", cancel: "取消", deleteHistory: "刪除這筆記錄", deleteHistoryConfirm: "確定要刪除這筆擷圖歷史及其自動儲存檔案嗎？",
     checkUpdates: "檢查更新", currentVersion: "目前版本", check: "檢查", checking: "檢查中…",
+    noMacUpdate: "目前沒有 Mac 正式更新，請使用提供的測試版下載連結。",
     upToDate: "目前已是最新版本。", updateFailed: "目前無法檢查更新，請稍後再試。",
     newVersion: "已有新版本", viewVersion: "查看新版",
   },
@@ -110,6 +102,7 @@ const copy = {
     start: "Start Capture", closeTitle: "Close CaptureFlow", closeQuestion: "Would you like to minimize the window or quit the application?",
     minimize: "Minimize Window", quit: "Quit Application", cancel: "Cancel", deleteHistory: "Delete this entry", deleteHistoryConfirm: "Delete this capture history entry and its auto-saved files?",
     checkUpdates: "Check for Updates", currentVersion: "Current version", check: "Check", checking: "Checking…",
+    noMacUpdate: "No Mac release is available. Use the supplied test download.",
     upToDate: "CaptureFlow is up to date.", updateFailed: "Unable to check for updates. Please try again later.",
     newVersion: "New version available", viewVersion: "View Update",
   },
@@ -206,6 +199,12 @@ export default function App() {
       const data = await response.json();
       const latest = String(data?.tag_name || "").replace(/^v/, "");
       if (!latest) throw new Error("Latest release did not include a version");
+      if (navigator.platform.toLowerCase().includes("mac") && !hasMacApplication(data.assets)) {
+        setUpdateVersion("");
+        setUpdateStatus("platformUnavailable");
+        localStorage.setItem("captureflow-update-check", String(Date.now()));
+        return;
+      }
       setUpdateVersion(isNewerVersion(latest, currentVersion) ? latest : "");
       setUpdateStatus("current");
       localStorage.setItem("captureflow-update-check", String(Date.now()));
@@ -590,7 +589,7 @@ export default function App() {
             </div>
           </section>
           {selection && (
-            <button className="sidebar-card current-image-card" onClick={revealCurrentImage} title="在檔案總管顯示目前圖片">
+            <button className="sidebar-card current-image-card" onClick={revealCurrentImage} title={navigator.platform.toLowerCase().includes("mac") ? "在 Finder 顯示目前圖片" : "在檔案總管顯示目前圖片"}>
               <span>{t.current}</span>
               <strong>
                 {selection.width} × {selection.height}
@@ -629,7 +628,7 @@ export default function App() {
               <h3>{t.saveImage}</h3>
               <label>{t.saveFolder}</label>
               <button className="folder-picker" onClick={chooseSaveDirectory} title={saveDirectoryDraft || t.chooseFolder}>{saveDirectoryDraft || t.chooseFolder}</button>
-              <label className="check-setting"><input type="checkbox" checked={startupDraft} onChange={(event) => setStartupDraft(event.target.checked)} />{t.startup}</label>
+              <label className="check-setting"><input type="checkbox" checked={startupDraft} onChange={(event) => setStartupDraft(event.target.checked)} />{navigator.platform.toLowerCase().includes("mac") && language === "en" ? "Open at login" : t.startup}</label>
               <label htmlFor="language-setting">{t.language}</label>
               <select id="language-setting" value={languageDraft} onChange={(event) => setLanguageDraft(event.target.value as Language)}>
                 <option value="zh-TW">{t.traditionalChinese}</option>
@@ -729,7 +728,9 @@ export default function App() {
               ? `${t.newVersion}：v${updateVersion}`
               : updateStatus === "checking"
                 ? t.checking
-                : updateStatus === "current"
+                : updateStatus === "platformUnavailable"
+                  ? t.noMacUpdate
+                  : updateStatus === "current"
                   ? t.upToDate
                   : updateStatus === "error"
                     ? t.updateFailed
