@@ -98,7 +98,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var draft:J?,done=false
     var lastScrollTime:TimeInterval=0,wheelAccumulator:CGFloat=0
     var stitched:CGImage?,previous:CGImage?
-    var scrollBusy=false
+    var scrollMonitors:[Any]=[],passTimer:Timer?,capturePending=false,lastWheel:TimeInterval=0
     var windows=[CGRect](),hoverWindow:CGRect?
     var colorTarget:String?
     var textField:NSTextField?,textIndex:Int?,textReplace=false
@@ -140,6 +140,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         overlay.canvas=self;overlay.contentView=self;overlay.isReleasedWhenClosed=false
         overlay.level = .screenSaver;overlay.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
         overlay.acceptsMouseMovedEvents=true;overlay.sharingType = .none
+        overlay.isOpaque=false;overlay.backgroundColor = .clear
         addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseMoved,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
         NSApp.setActivationPolicy(.accessory);NSApp.activate(ignoringOtherApps:true)
         overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self)
@@ -598,8 +599,8 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     override func scrollWheel(with event:NSEvent) {
         let now=ProcessInfo.processInfo.systemUptime
         if longActive {
-            if scrollBusy{return}
-            if event.scrollingDeltaY < -0.1 && now-lastScrollTime>0.6 && now-event.timestamp<0.3 {lastScrollTime=now;captureNext()}
+            _=now
+            message(t("請把滑鼠移到綠框內再滾動","Move the pointer inside the green frame, then scroll"))
             return
         }
         // Trackpads report many small deltas; treat every 10 points as one wheel notch.
@@ -645,7 +646,16 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 if let object=draft{drawObject(object,displayed)}
                 NSGraphicsContext.restoreGraphicsState()
             }
-            selectionGreen.setStroke();let border=NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner);border.lineWidth=3;border.stroke()
+            if longActive {
+                // The page shows through the frame and receives the user's own
+                // wheel; the border sits outside so it is never captured.
+                NSGraphicsContext.current?.compositingOperation = .clear
+                NSBezierPath(rect:local).fill()
+                NSGraphicsContext.current?.compositingOperation = .sourceOver
+                selectionGreen.setStroke();let border=NSBezierPath(rect:local.insetBy(dx:-2.5,dy:-2.5));border.lineWidth=3;border.stroke()
+            } else {
+                selectionGreen.setStroke();let border=NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner);border.lineWidth=3;border.stroke()
+            }
             if !longActive {
                 NSColor.white.setFill()
                 for p in corners(r).values{CGRect(x:p.x/scale-5,y:p.y/scale-5,width:11,height:11).fill()}
@@ -653,7 +663,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 drawSelectedObject()
             }
             if let stitched=stitched{drawLongPreview(stitched,local)}
-            let caption=stitched.map{t("長擷圖：請向下滾動 · \($0.width) × \($0.height) px","Scroll down to continue · \($0.width) × \($0.height) px")}
+            let caption=stitched.map{t("長擷圖：在綠框內向下滾動 · \($0.width) × \($0.height) px","Scroll inside the green frame · \($0.width) × \($0.height) px")}
                 ?? t("\(Int(r.width)) × \(Int(r.height)) px · 圓角 \(Int(radius)) px","\(Int(r.width)) × \(Int(r.height)) px · radius \(Int(radius)) px")
             let labelY=local.minY>=34 ? local.minY-28 : min(local.maxY+10,bounds.height-22)
             drawLabel(caption,CGPoint(x:local.minX,y:labelY),height:22)
@@ -915,76 +925,74 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         return out
     }
     @objc func toggleLong(_ sender:Any?) {
-        if stitched != nil{stitched=nil;previous=nil;needsDisplay=true;return}
+        if stitched != nil{stopLong();stitched=nil;previous=nil;needsDisplay=true;return}
         // Snap to whole pixels so every scrolled frame has exactly the same size
         // as the first one; fractional selections (window snap, scaled displays)
         // otherwise differ by a pixel and look like a display change.
         guard let s=selection else{return}
         let r=s.integral.intersection(CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
         guard r.width>=2,r.height>=2,let crop=displayed.cropping(to:r),let image=try? sized(crop,r.size) else{return}
-        selection=r;stitched=image;previous=image;selected=nil;colorTarget=nil
+        selection=r;stitched=image;previous=image;selected=nil;colorTarget=nil;notice=nil
+        startLong()
         needsDisplay=true
     }
-    func captureNext() {
-        guard !scrollBusy,let r=selection,previous != nil,stitched != nil else{return}
-        let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
-        guard AXIsProcessTrustedWithOptions(options) else {
-            message(t("請在系統設定允許 CaptureFlow 輔助使用，再重試","Allow Accessibility for CaptureFlow in System Settings, then retry"));return
-        }
-        scrollBusy=true
-        let origin=CGPoint(x:(desktop.minX+r.midX)/scale,y:(desktop.minY+r.midY)/scale)
-        // Let the scroll fall through to the app underneath: the overlay must not
-        // receive it even if the window server has not yet removed the window.
-        // Each step runs from the run loop so the hide is flushed before we scroll.
-        overlay.ignoresMouseEvents=true;overlay.orderOut(nil)
-        let area=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
-        DispatchQueue.main.asyncAfter(deadline:.now()+0.15) {
-            // Prefer the pointer the user scrolled with when it is inside the
-            // selection; virtual machines often ignore cursor warps, which left
-            // the scroll landing wherever the real pointer was.
-            var point=origin
-            if let cursor=CGEvent(source:nil)?.location,area.insetBy(dx:4,dy:4).contains(cursor) {point=cursor}
-            else {CGWarpMouseCursorPosition(origin)}
-            let source=CGEventSource(stateID:.hidSystemState)
-            if let wheel=CGEvent(scrollWheelEvent2Source:source,units:.pixel,wheelCount:1,
-                wheel1:-Int32(max(20,r.height/self.scale*0.45)),wheel2:0,wheel3:0) {
-                // Post through the HID stream like a real wheel: the window server
-                // then tags the event with the window under the pointer, which
-                // AppKit and browsers need (events posted to a pid are dropped).
-                if point != origin || CGEvent(source:nil)?.location != origin,
-                   let move=CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left) {
-                    move.post(tap:.cghidEventTap)
-                }
-                wheel.location=point;wheel.post(tap:.cghidEventTap)
-            }
-            DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {self.finishScroll(r)}
+    // Long capture lets the user scroll the real page: synthetic wheel events
+    // and cursor warps are unreliable (virtual machines, browsers), so the frame
+    // becomes see-through, mouse events pass through it while the pointer is
+    // inside, and a frame is captured shortly after each burst of scrolling.
+    func startLong() {
+        stopLong()
+        passTimer=Timer.scheduledTimer(withTimeInterval:0.05,repeats:true){[weak self] _ in self?.updatePassThrough()}
+        if let m=NSEvent.addGlobalMonitorForEvents(matching:.scrollWheel,handler:{[weak self] _ in self?.wheelSeen()}) {scrollMonitors.append(m)}
+    }
+    func stopLong() {
+        passTimer?.invalidate();passTimer=nil
+        for m in scrollMonitors{NSEvent.removeMonitor(m)};scrollMonitors=[]
+        overlay?.ignoresMouseEvents=false
+    }
+    func pointerInsideFrame()->Bool {
+        guard let window=overlay,let r=selection else{return false}
+        let p=convert(window.convertPoint(fromScreen:NSEvent.mouseLocation),from:nil)
+        return points(r).insetBy(dx:1,dy:1).contains(p)
+    }
+    func updatePassThrough() {
+        guard longActive else{stopLong();return}
+        let inside=pointerInsideFrame()
+        if overlay.ignoresMouseEvents != inside {overlay.ignoresMouseEvents=inside}
+    }
+    func wheelSeen() {
+        guard longActive else{return}
+        lastWheel=ProcessInfo.processInfo.systemUptime
+        if notice != nil{notice=nil;needsDisplay=true}
+        scheduleCapture()
+    }
+    func scheduleCapture() {
+        guard !capturePending else{return}
+        capturePending=true
+        DispatchQueue.main.asyncAfter(deadline:.now()+0.3) {
+            self.capturePending=false
+            let started=ProcessInfo.processInfo.systemUptime
+            self.captureFrame()
+            // Keep following while the user is still scrolling.
+            if self.longActive && self.lastWheel>started-0.3 {self.scheduleCapture()}
         }
     }
-    func finishScroll(_ r:CGRect) {
-        defer {
-            overlay.ignoresMouseEvents=false;overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self)
-            NSApp.activate(ignoringOtherApps:true);scrollBusy=false;needsDisplay=true
-        }
-        guard let previous=previous,let stitched=stitched else{return}
+    func captureFrame() {
+        guard let r=selection,let previous=previous,let stitched=stitched else{return}
         let path=NSTemporaryDirectory()+"captureflow-scroll-"+UUID().uuidString+".png"
-        defer{try? FileManager.default.removeItem(atPath:path)}
+        defer{try? FileManager.default.removeItem(atPath:path);needsDisplay=true}
         do {
             let global=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
             let captured=try systemCapture(global,path)
             let current=try sized(captured,CGSize(width:previous.width,height:previous.height))
             let shared=try overlap(previous,current)
-            if shared>=current.height {
-                message(t("畫面沒有捲動：請確認框選範圍內是可捲動的內容，或已到底","Nothing scrolled: select scrollable content, or the end was reached"));return
-            }
+            if shared>=current.height {return}
             self.stitched=try appendImage(stitched,current,shared)
             self.previous=current
-            // Keep the viewport in sync with the underlying page.
-            let ctx=try context(displayed.width,displayed.height)
-            ctx.draw(displayed,in:CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
-            ctx.draw(current,in:CGRect(x:r.minX,y:CGFloat(displayed.height)-r.maxY,width:r.width,height:r.height))
-            if let updated=ctx.makeImage(){displayed=updated}
             notice=nil
-        } catch{message(String(describing:error))}
+        } catch {
+            message(t("對不齊畫面：請慢一點滾動，或往回捲一點再繼續","Could not align: scroll more slowly, or scroll back a little and continue"))
+        }
     }
 
     // MARK: Results
@@ -1000,6 +1008,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     }
     func end(_ value:J) {
         if done{return};done=true
+        stopLong()
         try? saveJSON(["color":ink,"numberColor":numberFill,"labelColor":labelInk ?? "#ffffff","labelAutomatic":labelAutomatic,
             "outlineColor":outlineInk,"lineStyle":lineStyle,"strokeWidth":size,"fontSize":fontSize,"numberSize":numberSize,
             "number":numberValue,"radius":radius,"outline":outline],str(request,"preferencesPath"))
