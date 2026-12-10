@@ -121,6 +121,12 @@ func renderingTests()throws->J {
         try check(r==r.integral && first.width==Int(r.width) && first.height==Int(r.height),"scrolling capture snaps a fractional selection to whole pixels")
         let next=try canvas.sized(first,CGSize(width:first.width,height:first.height))
         try check((try? overlap(first,next))==next.height,"identical scrolling frames are accepted")
+        let tweak=try context(first.width,first.height)
+        tweak.draw(first,in:CGRect(x:0,y:0,width:first.width,height:first.height))
+        tweak.setFillColor(NSColor.red.cgColor);tweak.fill(CGRect(x:first.width/3,y:first.height/2,width:24,height:12))
+        if let changed=tweak.makeImage() {
+            try check((try? overlap(first,changed))==changed.height,"a small change without scrolling is not stitched as a shift")
+        }
     } else {try check(false,"scrolling capture starts")}
     canvas.toggleLong(nil)
     canvas.toggleLong(nil);try check(canvas.toolbarButtons.count==4,"scrolling capture keeps only the capture buttons")

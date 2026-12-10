@@ -161,8 +161,11 @@ func overlap(_ previous:CGImage,_ next:CGImage) throws -> Int {
     var total=0.0,count=0
     for i in stride(from:0,to:min(a.count,c.count),by:64) {total+=Double(abs(Int(a[i])-Int(c[i])));count+=1}
     if total/Double(max(1,count))<1.2 {return h}
+    // Score the unscrolled position too, so a page that barely changed (a
+    // clock, a hover, a caret) is not matched to a false shift on mostly white
+    // pages, which duplicated content in the stitched image.
     var bestScore=Double.greatestFiniteMagnitude,best=0
-    for rows in stride(from:max(1,h/10),to:max(2,h*9/10),by:4) {
+    for rows in [h]+Array(stride(from:max(1,h/10),to:max(2,h*9/10),by:4)) {
         var difference=0.0,samples=0
         for y in stride(from:0,to:rows,by:8) {
             for x in stride(from:w/10,to:max(w/10+1,w*9/10),by:12) {
@@ -171,7 +174,7 @@ func overlap(_ previous:CGImage,_ next:CGImage) throws -> Int {
             }
         }
         let score=difference/Double(max(1,samples))
-        if score<bestScore {bestScore=score;best=rows}
+        if score<bestScore-(rows==h ? 0:0.5) {bestScore=score;best=rows}
     }
     // Never silently append unmatched content: protect against animation,
     // fixed headers and scrolling the wrong window.

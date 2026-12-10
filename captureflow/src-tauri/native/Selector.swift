@@ -948,25 +948,17 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             let source=CGEventSource(stateID:.hidSystemState)
             if let wheel=CGEvent(scrollWheelEvent2Source:source,units:.pixel,wheelCount:1,
                 wheel1:-Int32(max(20,r.height/self.scale*0.45)),wheel2:0,wheel3:0) {
-                wheel.location=point
-                // Deliver straight to the app that owns the window under the
-                // selection so routing does not depend on the pointer position.
-                if let pid=self.ownerPid(at:point) {wheel.postToPid(pid)} else {wheel.post(tap:.cghidEventTap)}
+                // Post through the HID stream like a real wheel: the window server
+                // then tags the event with the window under the pointer, which
+                // AppKit and browsers need (events posted to a pid are dropped).
+                if point != origin || CGEvent(source:nil)?.location != origin,
+                   let move=CGEvent(mouseEventSource:source,mouseType:.mouseMoved,mouseCursorPosition:point,mouseButton:.left) {
+                    move.post(tap:.cghidEventTap)
+                }
+                wheel.location=point;wheel.post(tap:.cghidEventTap)
             }
             DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {self.finishScroll(r)}
         }
-    }
-    func ownerPid(at point:CGPoint)->pid_t? {
-        let own=ProcessInfo.processInfo.processIdentifier
-        guard let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else{return nil}
-        for info in list {
-            guard let pid=info[kCGWindowOwnerPID as String] as? pid_t,pid != own,
-                  (info[kCGWindowLayer as String] as? Int ?? 1)==0,
-                  let b=info[kCGWindowBounds as String] as? [String:Any],
-                  let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(point) else{continue}
-            return pid
-        }
-        return nil
     }
     func finishScroll(_ r:CGRect) {
         defer {
