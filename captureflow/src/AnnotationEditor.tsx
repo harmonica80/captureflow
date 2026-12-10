@@ -118,6 +118,7 @@ const colors = [
   "#9bdcff",
 ];
 const fonts = [
+  ...(navigator.platform.toLowerCase().includes("mac") ? ["PingFang TC", "Heiti TC", "Helvetica Neue", "Menlo", "Songti TC"] : []),
   "Microsoft JhengHei UI",
   "Microsoft JhengHei",
   "Segoe UI",

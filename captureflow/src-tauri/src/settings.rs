@@ -229,7 +229,19 @@ fn configure_startup(enabled: bool) -> Result<(), String> {
     Ok(())
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn configure_startup(enabled: bool) -> Result<(), String> {
+    let executable = std::env::current_exe().map_err(|e| e.to_string())?;
+    crate::macos::call(
+        "startup",
+        &serde_json::json!({
+            "enabled": enabled, "executable": executable
+        }),
+    )?;
+    Ok(())
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn configure_startup(enabled: bool) -> Result<(), String> {
     if enabled {
         return Err("此平台測試版尚未支援登入時自動啟動。".into());

@@ -11,7 +11,7 @@ pub struct RectInfo {
     pub height: i32,
 }
 
-#[derive(Debug, Clone, Serialize)]
+#[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct MonitorInfo {
     pub device_name: String,
@@ -323,9 +323,20 @@ mod platform {
 mod platform {
     use super::{MonitorInfo, RectInfo};
     pub fn capture() -> Result<(RectInfo, Vec<MonitorInfo>, Vec<u8>), String> {
-        Err("Mac 測試版請使用開始擷圖；完整虛擬桌面尚未移植。".into())
+        let frame = crate::macos::snapshot()?;
+        let image = image::open(&frame.image_path)
+            .map_err(|e| e.to_string())?
+            .into_rgba8();
+        let _ = std::fs::remove_file(&frame.image_path);
+        if image.width() != frame.virtual_desktop.width as u32
+            || image.height() != frame.virtual_desktop.height as u32
+        {
+            return Err("Mac 桌面像素與顯示器配置不一致，請重新擷取。".into());
+        }
+        Ok((frame.virtual_desktop, frame.monitors, image.into_raw()))
     }
     pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
-        Ok(Vec::new())
+        let value = crate::macos::call("monitors", &serde_json::json!({}))?;
+        serde_json::from_value(value["monitors"].clone()).map_err(|e| e.to_string())
     }
 }

@@ -29,6 +29,22 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           targets: ${{ matrix.target }}
+      - uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            captureflow/src-tauri/target
+          key: mac-native-${{ matrix.target }}-${{ hashFiles('captureflow/src-tauri/Cargo.lock') }}
+          restore-keys: mac-native-${{ matrix.target }}-
+      - name: Build and test native Mac component
+        run: |
+          mkdir -p src-tauri/binaries
+          ARCH=$(echo "${{ matrix.target }}" | cut -d- -f1)
+          if [ "$ARCH" = "aarch64" ]; then ARCH=arm64; fi
+          swiftc -O -target "$ARCH-apple-macos12.0" -framework AppKit -framework Vision -framework CoreGraphics -framework CoreImage -framework ApplicationServices src-tauri/native/*.swift -o "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
+          codesign --force --sign - "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
+          "src-tauri/binaries/captureflow-native-${{ matrix.target }}" self-test
       - run: npm ci
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: npm run tauri -- build --target ${{ matrix.target }} --bundles app
@@ -38,7 +54,9 @@ jobs:
           APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/CaptureFlow.app"
           codesign --verify --deep --strict "$APP"
           file "$APP/Contents/MacOS/captureflow"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "release/CaptureFlow-0.5.24-mac.1-${{ matrix.arch }}.zip"
+          codesign --verify --strict "$APP/Contents/MacOS/captureflow-native"
+          file "$APP/Contents/MacOS/captureflow-native"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "release/CaptureFlow-0.5.24-mac.2-${{ matrix.arch }}.zip"
           cp ../MAC_TESTING.md release/
           cd release
           shasum -a 256 *.zip > SHA256SUMS.txt

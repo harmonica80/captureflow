@@ -1,6 +1,8 @@
 mod annotation;
 mod capture;
 mod diagnostics;
+#[cfg(target_os = "macos")]
+mod macos;
 #[cfg(not(target_os = "macos"))]
 mod selector;
 #[cfg(target_os = "macos")]
@@ -366,6 +368,12 @@ pub fn run() {
             save_edited_image,
             save_composited_image
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, event| {
+            #[cfg(target_os = "macos")]
+            if matches!(event, tauri::RunEvent::Exit) {
+                macos::shutdown();
+            }
+        });
 }

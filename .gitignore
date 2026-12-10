@@ -8,3 +8,5 @@ artifact-*/
 captureflow/test-results/
 captureflow/playwright-report/
 qa-artifacts/
+
+captureflow/src-tauri/binaries/captureflow-native-*

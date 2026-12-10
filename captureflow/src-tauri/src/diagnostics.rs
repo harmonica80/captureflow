@@ -1,6 +1,6 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 
-#[derive(Serialize)]
+#[derive(Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OcrLanguage {
     language_tag: String,
@@ -82,7 +82,24 @@ pub fn run() -> Result<CapabilityReport, String> {
     })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn run() -> Result<CapabilityReport, String> {
+    let report = crate::macos::call("diagnostics", &serde_json::json!({}))?;
+    Ok(CapabilityReport {
+        windows_graphics_capture: false,
+        windows_ocr: false,
+        traditional_chinese_ocr: report["traditionalChineseOcr"].as_bool().unwrap_or(false),
+        english_ocr: report["englishOcr"].as_bool().unwrap_or(false),
+        ocr_max_image_dimension: 0,
+        ocr_languages: serde_json::from_value(report["ocrLanguages"].clone())
+            .map_err(|e| e.to_string())?,
+        recording_path: "macOS 原生螢幕擷取；錄影功能尚未提供",
+        mp4_encoder: "未提供錄影",
+        gif_encoder: "未提供 GIF 錄影",
+    })
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn run() -> Result<CapabilityReport, String> {
     Err("Capability diagnostics are available on Windows only.".into())
 }

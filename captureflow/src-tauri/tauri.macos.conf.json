@@ -1,13 +1,31 @@
 {
   "productName": "CaptureFlow",
-  "version": "0.5.24-mac.1",
+  "version": "0.5.24-mac.2",
   "identifier": "tw.harmonica80.captureflow.mactest",
-  "app": { "windows": [{
-    "label": "main", "title": "CaptureFlow 0.5.24-mac.1",
-    "width": 900, "height": 720, "minWidth": 880, "minHeight": 650, "center": true
-  }] },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "CaptureFlow 0.5.24-mac.2",
+        "width": 900,
+        "height": 720,
+        "minWidth": 880,
+        "minHeight": 650,
+        "center": true
+      }
+    ]
+  },
   "bundle": {
-    "active": true, "targets": ["app"],
-    "macOS": { "minimumSystemVersion": "12.0", "signingIdentity": "-" }
+    "active": true,
+    "targets": [
+      "app"
+    ],
+    "macOS": {
+      "minimumSystemVersion": "12.0",
+      "signingIdentity": "-"
+    },
+    "externalBin": [
+      "binaries/captureflow-native"
+    ]
   }
 }
