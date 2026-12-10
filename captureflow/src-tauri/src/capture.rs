@@ -306,7 +306,7 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{MonitorInfo, RectInfo};
 
@@ -316,5 +316,16 @@ mod platform {
 
     pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
         Err("顯示器列舉目前只支援 Windows".into())
+    }
+}
+
+#[cfg(target_os = "macos")]
+mod platform {
+    use super::{MonitorInfo, RectInfo};
+    pub fn capture() -> Result<(RectInfo, Vec<MonitorInfo>, Vec<u8>), String> {
+        Err("Mac 測試版請使用開始擷圖；完整虛擬桌面尚未移植。".into())
+    }
+    pub fn list_monitors() -> Result<Vec<MonitorInfo>, String> {
+        Ok(Vec::new())
     }
 }

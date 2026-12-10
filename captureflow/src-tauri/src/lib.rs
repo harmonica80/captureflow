@@ -1,6 +1,10 @@
 mod annotation;
 mod capture;
 mod diagnostics;
+#[cfg(not(target_os = "macos"))]
+mod selector;
+#[cfg(target_os = "macos")]
+#[path = "selector_macos.rs"]
 mod selector;
 mod settings;
 mod sticker;
@@ -166,6 +170,11 @@ fn delete_capture_history_entry(app: tauri::AppHandle, project_path: String) -> 
 }
 #[tauri::command]
 fn reveal_file(image_path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("/usr/bin/open")
+        .args(["-R", &image_path])
+        .spawn()
+        .map_err(|e| format!("無法開啟 Finder：{e}"))?;
     #[cfg(windows)]
     {
         std::process::Command::new("explorer.exe")

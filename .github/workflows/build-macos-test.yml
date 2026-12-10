@@ -1,0 +1,50 @@
+name: Build macOS test
+on:
+  workflow_dispatch:
+  push:
+    branches: [codex/macos-test]
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - runner: macos-14
+            target: aarch64-apple-darwin
+            arch: AppleSilicon
+          - runner: macos-15-intel
+            target: x86_64-apple-darwin
+            arch: Intel
+    runs-on: ${{ matrix.runner }}
+    defaults:
+      run:
+        working-directory: captureflow
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: captureflow/package-lock.json
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - run: npm ci
+      - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
+      - run: npm run tauri -- build --target ${{ matrix.target }} --bundles app
+      - name: Verify and archive application
+        run: |
+          mkdir -p release
+          APP="src-tauri/target/${{ matrix.target }}/release/bundle/macos/CaptureFlow.app"
+          codesign --verify --deep --strict "$APP"
+          file "$APP/Contents/MacOS/captureflow"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "release/CaptureFlow-0.5.24-mac.1-${{ matrix.arch }}.zip"
+          cp ../MAC_TESTING.md release/
+          cd release
+          shasum -a 256 *.zip > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: CaptureFlow-mac-test-${{ matrix.arch }}
+          path: captureflow/release/
+          if-no-files-found: error

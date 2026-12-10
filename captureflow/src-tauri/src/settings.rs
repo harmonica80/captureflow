@@ -230,7 +230,10 @@ fn configure_startup(enabled: bool) -> Result<(), String> {
 }
 
 #[cfg(not(windows))]
-fn configure_startup(_enabled: bool) -> Result<(), String> {
+fn configure_startup(enabled: bool) -> Result<(), String> {
+    if enabled {
+        return Err("此平台測試版尚未支援登入時自動啟動。".into());
+    }
     Ok(())
 }
 

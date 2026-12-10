@@ -484,6 +484,7 @@ export default function App() {
   const repeatableHistory = history.filter((item) => item.selection);
   return (
     <main className={`app-shell workspace-shell theme-${theme}`}>
+      {navigator.platform.toLowerCase().includes("mac") && <p style={{color: "#ffffff", background: "#14261e", padding: "10px 12px"}}>Mac 測試版：使用系統框選擷取。桌面貼圖、長截圖、重複範圍與登入自啟動尚未支援；首次使用請允許螢幕錄製。</p>}
       <header className="app-header">
         <div>
           <span className="eyebrow">CAPTUREFLOW</span>

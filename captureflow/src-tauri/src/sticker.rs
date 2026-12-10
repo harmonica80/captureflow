@@ -82,6 +82,9 @@ pub fn open(
     y: i32,
     document: Option<EditableDocument>,
 ) -> Result<u64, String> {
+    if cfg!(target_os = "macos") {
+        return Err("Mac 測試版尚未支援桌面貼圖。".into());
+    }
     let image = load_image(&image_path)?;
     let project_path = save_document(app, document)?;
     let persistence_path = sticker_store::path(app)?;
