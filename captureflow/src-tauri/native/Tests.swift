@@ -115,6 +115,14 @@ func renderingTests()throws->J {
         canvas.scrollWheel(with:scroll);try check(canvas.radius != 0,"wheel adjusts corner radius")
     }
     canvas.radius=20
+    if let r=canvas.selection {canvas.selection=CGRect(x:r.minX+0.4,y:r.minY+0.6,width:r.width-0.7,height:r.height-0.3)}
+    canvas.toggleLong(nil)
+    if let r=canvas.selection,let first=canvas.previous {
+        try check(r==r.integral && first.width==Int(r.width) && first.height==Int(r.height),"scrolling capture snaps a fractional selection to whole pixels")
+        let next=try canvas.sized(first,CGSize(width:first.width,height:first.height))
+        try check((try? overlap(first,next))==next.height,"identical scrolling frames are accepted")
+    } else {try check(false,"scrolling capture starts")}
+    canvas.toggleLong(nil)
     canvas.toggleLong(nil);try check(canvas.toolbarButtons.count==4,"scrolling capture keeps only the capture buttons")
     try snapshot("native-long.png")
     canvas.toggleLong(nil)

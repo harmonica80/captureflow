@@ -904,10 +904,23 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     }
 
     // MARK: Scrolling capture
+    func sized(_ image:CGImage,_ size:CGSize)throws->CGImage {
+        let w=max(1,Int(size.width.rounded())),h=max(1,Int(size.height.rounded()))
+        if image.width==w && image.height==h {return image}
+        let ctx=try context(w,h);ctx.interpolationQuality = .high
+        ctx.draw(image,in:CGRect(x:0,y:0,width:w,height:h))
+        guard let out=ctx.makeImage() else{throw NativeError.message("無法處理長截圖片段。")}
+        return out
+    }
     @objc func toggleLong(_ sender:Any?) {
-        guard let r=selection,let image=displayed.cropping(to:r) else{return}
-        if stitched != nil{stitched=nil;previous=nil}
-        else{stitched=image;previous=image;selected=nil;colorTarget=nil}
+        if stitched != nil{stitched=nil;previous=nil;needsDisplay=true;return}
+        // Snap to whole pixels so every scrolled frame has exactly the same size
+        // as the first one; fractional selections (window snap, scaled displays)
+        // otherwise differ by a pixel and look like a display change.
+        guard let s=selection else{return}
+        let r=s.integral.intersection(CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
+        guard r.width>=2,r.height>=2,let crop=displayed.cropping(to:r),let image=try? sized(crop,r.size) else{return}
+        selection=r;stitched=image;previous=image;selected=nil;colorTarget=nil
         needsDisplay=true
     }
     func captureNext() {
@@ -928,8 +941,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         do {
             let global=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
             let captured=try systemCapture(global,path)
-            let normalized=try context(Int(r.width),Int(r.height));normalized.draw(captured,in:CGRect(origin:.zero,size:r.size))
-            guard let current=normalized.makeImage() else{return}
+            let current=try sized(captured,CGSize(width:previous.width,height:previous.height))
             let shared=try overlap(previous,current)
             if shared<current.height {self.stitched=try appendImage(stitched,current,shared)}
             self.previous=current
