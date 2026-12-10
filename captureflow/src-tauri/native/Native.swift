@@ -129,8 +129,9 @@ class CFButton:NSButton {
         NSBezierPath(roundedRect:bounds.insetBy(dx:1,dy:1),xRadius:4,yRadius:4).stroke()
         let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:12,weight:.medium),
             .foregroundColor:isEnabled ? NSColor.white : NSColor(srgbRed:0.75,green:0.81,blue:0.77,alpha:1)]
-        let size=title.size(withAttributes:attrs)
-        title.draw(at:NSPoint(x:(bounds.width-size.width)/2,y:(bounds.height-size.height)/2),withAttributes:attrs)
+        let caption=marked ? "✓ "+title : title
+        let size=caption.size(withAttributes:attrs)
+        caption.draw(at:NSPoint(x:(bounds.width-size.width)/2,y:(bounds.height-size.height)/2),withAttributes:attrs)
     }
 }
 func button(_ title:String,_ target:AnyObject,_ action:Selector,_ width:CGFloat=65)->CFButton {

@@ -32,10 +32,27 @@ func objectBounds(_ o:J)->CGRect {
     default: return CGRect(x:n(o,"x"),y:n(o,"y"),width:n(o,"width"),height:n(o,"height")).standardized
     }
 }
+func penStroke(_ o:J)->[CGPoint] {
+    let pts=(o["points"] as? [J] ?? []).map{point($0,"x","y")}
+    guard let first=pts.first else{return []}
+    var result=[first],current=first
+    if pts.count>1 {for i in 1..<pts.count {
+        if i+1<pts.count {
+            let control=pts[i],end=CGPoint(x:(control.x+pts[i+1].x)/2,y:(control.y+pts[i+1].y)/2)
+            for sample in 1...8 {
+                let t=Double(sample)/8,u=1-t
+                result.append(CGPoint(x:u*u*current.x+2*u*t*control.x+t*t*end.x,
+                    y:u*u*current.y+2*u*t*control.y+t*t*end.y))
+            }
+            current=end
+        } else {result.append(pts[i]);current=pts[i]}
+    }}
+    return result
+}
 func hitObject(_ o:J,_ p:CGPoint,_ tolerance:CGFloat)->Bool {
     let type=str(o,"type")
     if type=="pen" {
-        let pts=(o["points"] as? [J] ?? []).map{point($0,"x","y")}
+        let pts=penStroke(o)
         for (a,c) in zip(pts,pts.dropFirst()) {
             if segmentDistance(p,a,c)<=tolerance+n(o,"strokeWidth",3)/2{return true}
         }

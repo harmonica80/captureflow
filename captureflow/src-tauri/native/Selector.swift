@@ -27,6 +27,7 @@ final class SelectorView:NSView {
     var selected:Int?,dragStart=CGPoint.zero,lastPoint=CGPoint.zero,cursor=CGPoint.zero
     var startingRect:CGRect?,startingObject:J?,dragging=false,dragMode="",handle=""
     var draft:J?,done=false
+    var lastScrollTime:TimeInterval=0
     var stitched:CGImage?,previous:CGImage?
     var windows=[CGRect](),hoverWindow:CGRect?
     var buttons=[String:CFButton]()
@@ -54,7 +55,7 @@ final class SelectorView:NSView {
                 if let rawBounds=item[kCGWindowBounds as String] as? NSDictionary,
                    let bounds=CGRect(dictionaryRepresentation:rawBounds),bounds.width>30,bounds.height>30 {
                     windows.append(bounds.applying(CGAffineTransform(scaleX:scale,y:scale))
-                        .offsetBy(dx:-desktop.minX,dy:-desktop.minY))
+                        .offsetBy(dx:-desktop.minX,dy:-desktop.minY).intersection(CGRect(origin:.zero,size:desktop.size)))
                 }
             }
         }
@@ -133,6 +134,8 @@ final class SelectorView:NSView {
         }
         status=label(t("Enter 完成 · Esc 取消 · ⌘Z 復原 · 拖曳角點調整範圍","Enter done · Esc cancel · ⌘Z undo · Drag corners to resize"))
         status.frame=CGRect(x:8,y:3,width:width-16,height:20);bar.addSubview(status)
+        NSColorPanel.shared.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+3)
+        NSColorPanel.shared.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
         updateTools()
     }
     func positionToolbar() {
@@ -147,8 +150,9 @@ final class SelectorView:NSView {
     }
     func updateTools() {
         for (key,button) in buttons{button.marked=key==tool}
-        if tool=="text"{sizeField.stringValue=String(Int(fontSize))}
-        else if tool=="number"||tool=="rounded-number"{sizeField.stringValue=String(Int(numberSize))}
+        let active=selected.map{str(objects[$0],"type")} ?? tool
+        if active=="text"{sizeField.stringValue=String(Int(selected.map{n(objects[$0],"fontSize",fontSize)} ?? fontSize))}
+        else if active=="number"||active=="rounded-number"{sizeField.stringValue=String(Int(selected.map{n(objects[$0],"size",numberSize)} ?? numberSize))}
         else{sizeField.stringValue=String(Int(size))}
         numberField.stringValue=String(numberValue);needsDisplay=true
     }
@@ -208,6 +212,7 @@ final class SelectorView:NSView {
         overlay.makeFirstResponder(self);dragStart=local(event);lastPoint=dragStart;dragging=true;startingRect=selection;draft=nil
         guard let r=selection else {dragMode="new";return}
         if tool=="area" {
+            if stitched != nil {stitched=nil;previous=nil;message(t("範圍已變更，長截圖已重設","Area changed; scrolling capture reset"))}
             handle=handleAt(dragStart,r)
             dragMode = !handle.isEmpty ? "resize" : (r.contains(dragStart) ? "move" : "new")
             if dragMode=="new"{selection=nil;objects=[];selected=nil}
@@ -401,7 +406,10 @@ final class SelectorView:NSView {
         needsDisplay=true
     }
     override func scrollWheel(with event:NSEvent) {
-        if stitched != nil && event.scrollingDeltaY < -0.1 {captureNext()}
+        let now=ProcessInfo.processInfo.systemUptime
+        if stitched != nil && event.scrollingDeltaY < -0.1 && now-lastScrollTime>0.6 && now-event.timestamp<0.3 {
+            lastScrollTime=now;captureNext()
+        }
     }
     @objc func nextPage(_ sender:Any?){if stitched==nil{toggleLong(nil)};captureNext()}
     func captureNext() {
@@ -413,6 +421,7 @@ final class SelectorView:NSView {
         let path=NSTemporaryDirectory()+"captureflow-scroll-"+UUID().uuidString+".png"
         defer{try? FileManager.default.removeItem(atPath:path)}
         let origin=CGPoint(x:(desktop.minX+r.midX)/scale,y:(desktop.minY+r.midY)/scale)
+        NSColorPanel.shared.orderOut(nil)
         toolbar.orderOut(nil);overlay.orderOut(nil)
         defer{overlay.makeKeyAndOrderFront(nil);toolbar.orderFront(nil);needsDisplay=true}
         Thread.sleep(forTimeInterval:0.12);CGWarpMouseCursorPosition(origin)
@@ -448,7 +457,7 @@ final class SelectorView:NSView {
     }
     func makeResult(_ pin:Bool)throws->J {
         guard let r=selection?.integral,r.width>=2,r.height>=2,
-              let crop=original.cropping(to:r) else{throw NativeError.message(t("請先框選範圍","Select an area first"))}
+              let crop=displayed.cropping(to:r) else{throw NativeError.message(t("請先框選範圍","Select an area first"))}
         let base=stitched ?? crop,local=objects.map{moved($0,-r.minX,-r.minY)}
         let clipped=try composited(base,[],radius),preview=try composited(base,local,radius)
         try writePNG(clipped,str(request,"outputPath"));try writePNG(preview,str(request,"previewPath"))
@@ -476,6 +485,8 @@ final class SelectorView:NSView {
         do {
             let result=try makeResult(false),panel=NSSavePanel()
             panel.nameFieldStringValue="CaptureFlow.png";panel.allowedContentTypes=[.png,.jpeg]
+            let directory=str(request,"defaultSaveDirectory")
+            if !directory.isEmpty{panel.directoryURL=URL(fileURLWithPath:directory,isDirectory:true)}
             panel.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+2)
             if panel.runModal() == .OK,let url=panel.url {
                 let image=try cgImage(str(request,"previewPath"))

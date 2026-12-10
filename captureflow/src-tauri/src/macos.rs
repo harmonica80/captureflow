@@ -14,7 +14,14 @@ pub fn temporary(extension: &str) -> PathBuf {
     std::env::temp_dir().join(format!(
         "captureflow-{}-{}.{}",
         std::process::id(),
-        NEXT.fetch_add(1, Ordering::Relaxed),
+        format!(
+            "{}-{}",
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_nanos(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ),
         extension
     ))
 }

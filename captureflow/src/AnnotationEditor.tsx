@@ -117,8 +117,9 @@ const colors = [
   "#9b9b9b",
   "#9bdcff",
 ];
+const isMac = navigator.platform.toLowerCase().includes("mac");
 const fonts = [
-  ...(navigator.platform.toLowerCase().includes("mac") ? ["PingFang TC", "Heiti TC", "Helvetica Neue", "Menlo", "Songti TC"] : []),
+  ...(isMac ? ["PingFang TC", "Heiti TC", "Helvetica Neue", "Menlo", "Songti TC"] : []),
   "Microsoft JhengHei UI",
   "Microsoft JhengHei",
   "Segoe UI",
@@ -860,10 +861,10 @@ export default function AnnotationEditor({
   useEffect(() => {
     const fn = (e: KeyboardEvent) => {
       if (editing || loading || saving || e.isComposing || ownsEditingKeys(e.target)) return;
-      if (e.ctrlKey && e.key.toLowerCase() === "z") {
+      if ((e.ctrlKey || (isMac && e.metaKey)) && e.key.toLowerCase() === "z") {
         e.preventDefault();
         e.shiftKey ? redo() : undo();
-      } else if (e.ctrlKey && e.key.toLowerCase() === "y") {
+      } else if ((e.ctrlKey || (isMac && e.metaKey)) && e.key.toLowerCase() === "y") {
         e.preventDefault();
         redo();
       } else if ((e.key === "Delete" || e.key === "Backspace") && selectedId) {
@@ -1949,7 +1950,7 @@ export default function AnnotationEditor({
       )}
       <p className="annotation-help">
         {labels[tool]}工具 · 滑過或選取物件後可用滾輪調整粗細或大小 ·
-        箭頭中央節點可調整彎曲 · Ctrl+Z 復原
+        箭頭中央節點可調整彎曲 · {isMac ? "⌘Z" : "Ctrl+Z"} 復原
       </p>
       <div className={`autosave-status ${saveState === "error" ? "error" : ""}`} role="status" aria-live="polite">
         {saveState === "saved" ? (language === "en" ? "✓ Saved to history" : "✓ 已儲存至歷史")

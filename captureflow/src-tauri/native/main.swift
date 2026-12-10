@@ -4,7 +4,11 @@ import Darwin
 
 let mode=CommandLine.arguments.dropFirst().first ?? ""
 do {
-    if mode=="self-test" {
+    if mode=="ui-test" {
+        let app=NSApplication.shared
+        app.setActivationPolicy(.accessory)
+        emit(try renderingTests())
+    } else if mode=="self-test" {
         emit(try selfTest())
     } else {
         let request=try readRequest()

@@ -45,9 +45,22 @@ jobs:
           swiftc -O -target "$ARCH-apple-macos12.0" -framework AppKit -framework Vision -framework CoreGraphics -framework CoreImage -framework ApplicationServices src-tauri/native/*.swift -o "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
           codesign --force --sign - "src-tauri/binaries/captureflow-native-${{ matrix.target }}"
           "src-tauri/binaries/captureflow-native-${{ matrix.target }}" self-test
+          CAPTUREFLOW_QA_DIR="$PWD/test-results/mac-native" "src-tauri/binaries/captureflow-native-${{ matrix.target }}" ui-test > native-ui-test.log
+          cat native-ui-test.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: CaptureFlow-mac-qa-${{ matrix.arch }}
+          path: |
+            captureflow/test-results/mac-native/
+            captureflow/native-ui-test.log
+          if-no-files-found: ignore
       - run: npm ci
       - run: cargo fmt --manifest-path src-tauri/Cargo.toml -- --check
       - run: npm run tauri -- build --target ${{ matrix.target }} --bundles app
+      - name: Test native Rust geometry and persistence
+        run: cargo test --manifest-path src-tauri/Cargo.toml --target ${{ matrix.target }} --release --lib
       - name: Verify and archive application
         run: |
           mkdir -p release

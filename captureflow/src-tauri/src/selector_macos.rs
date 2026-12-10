@@ -97,14 +97,15 @@ pub async fn select_area(
             let stamp = timestamp()?;
             let image = directory.join(format!("selection-{stamp}.png"));
             let preview = directory.join(format!("preview-{stamp}.png"));
-            let english = crate::settings::view(&app).is_ok_and(|v| v.language == "en");
+            let preferences = crate::settings::view(&app)?;
+            let english = preferences.language == "en";
             let value = crate::macos::call(
                 "select",
                 &json!({
                     "imagePath": frame.image_path, "virtualDesktop": frame.virtual_desktop,
                     "monitors": frame.monitors, "scale": frame.scale,
                     "initialSelection": initial_selection, "english": english,
-                    "outputPath": image, "previewPath": preview,
+                    "outputPath": image, "previewPath": preview, "defaultSaveDirectory": preferences.default_save_directory,
                     "preferencesPath": directory.parent().unwrap().join("mac-selector.json")
                 }),
             );
@@ -232,12 +233,15 @@ fn recapture(
     app: AppHandle,
     area: Option<RectInfo>,
     monitor: Option<&str>,
+    radius: i32,
 ) -> Result<SelectionSnapshot, String> {
     let _guard = Guard::acquire()?;
     let _hidden = HiddenMain::new(&app)?;
     let frame = crate::macos::snapshot()?;
     let result = (|| {
-        let rect = if let Some(device) = monitor {
+        let rect = if monitor == Some("virtual-desktop") {
+            frame.virtual_desktop
+        } else if let Some(device) = monitor {
             frame
                 .monitors
                 .iter()
@@ -251,7 +255,7 @@ fn recapture(
         let image = image::open(&frame.image_path)
             .map_err(|e| e.to_string())?
             .into_rgba8();
-        let image = image::imageops::crop_imm(
+        let mut image = image::imageops::crop_imm(
             &image,
             (rect.x - frame.virtual_desktop.x) as u32,
             (rect.y - frame.virtual_desktop.y) as u32,
@@ -260,12 +264,13 @@ fn recapture(
         )
         .to_image();
         let output = output_directory(&app)?.join(format!("selection-{}.png", timestamp()?));
+        rounded_alpha(&mut image, radius);
         image.save(&output).map_err(|e| e.to_string())?;
         finish(
             &app,
             &output,
             rect,
-            0,
+            radius,
             Vec::new(),
             &frame.monitors,
             frame.virtual_desktop,
@@ -284,14 +289,70 @@ pub fn repeat_last_area(app: AppHandle) -> Result<SelectionSnapshot, String> {
         serde_json::from_slice(&fs::read(path).map_err(|_| "尚無上次擷取範圍，請先框選。")?)
             .map_err(|e| e.to_string())?;
     let rect = serde_json::from_value(value["selection"].clone()).map_err(|e| e.to_string())?;
-    recapture(app, Some(rect), None)
+    let previous: Vec<MonitorInfo> = serde_json::from_value(value["monitors"].clone())
+        .map_err(|_| "舊擷取缺少顯示器配置，請重新框選。")?;
+    let current = crate::capture::list_monitors()?;
+    if layout_signature(&previous) != layout_signature(&current) {
+        return Err("顯示器位置或縮放已變更，請重新框選以免擷取錯誤位置。".into());
+    }
+    let radius = value["cornerRadius"]
+        .as_i64()
+        .unwrap_or(0)
+        .clamp(0, i32::MAX as i64) as i32;
+    recapture(app, Some(rect), None, radius)
 }
 pub fn capture_monitor(app: AppHandle, device_name: &str) -> Result<SelectionSnapshot, String> {
-    recapture(app, None, Some(device_name))
+    recapture(app, None, Some(device_name), 0)
+}
+fn layout_signature(monitors: &[MonitorInfo]) -> Vec<String> {
+    let mut signature: Vec<_> = monitors
+        .iter()
+        .map(|m| {
+            format!(
+                "{}:{}:{}:{}:{}:{}",
+                m.device_name,
+                m.bounds.x,
+                m.bounds.y,
+                m.bounds.width,
+                m.bounds.height,
+                m.scale_factor
+            )
+        })
+        .collect();
+    signature.sort();
+    signature
+}
+fn rounded_alpha(image: &mut image::RgbaImage, radius: i32) {
+    let (width, height) = image.dimensions();
+    let radius = radius.max(0).min(width.min(height) as i32 / 2) as u32;
+    for y in 0..radius {
+        for x in 0..radius {
+            let dx = radius as f64 - x as f64 - 0.5;
+            let dy = radius as f64 - y as f64 - 0.5;
+            let alpha = (radius as f64 + 0.5 - dx.hypot(dy)).clamp(0.0, 1.0);
+            for (px, py) in [
+                (x, y),
+                (width - 1 - x, y),
+                (x, height - 1 - y),
+                (width - 1 - x, height - 1 - y),
+            ] {
+                let pixel = image.get_pixel_mut(px, py);
+                pixel.0[3] = (pixel.0[3] as f64 * alpha).round() as u8;
+            }
+        }
+    }
 }
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn rounded_recapture_preserves_center_and_cuts_corners() {
+        let mut image = image::RgbaImage::from_pixel(40, 30, image::Rgba([200, 100, 50, 255]));
+        rounded_alpha(&mut image, 12);
+        assert_eq!(image.get_pixel(0, 0).0[3], 0);
+        assert_eq!(image.get_pixel(20, 15).0[3], 255);
+        assert_eq!(image.get_pixel(0, 0).0[3], image.get_pixel(39, 29).0[3]);
+    }
     #[test]
     fn validates_negative_origin_and_overflow() {
         let desktop = RectInfo {

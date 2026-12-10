@@ -43,6 +43,7 @@ pub fn start(
     input.flush().map_err(|e| e.to_string())?;
     let output = child.stdout.take().ok_or("Mac 貼圖輸出遺失")?;
     let id = record.id;
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel(1);
     sessions()
         .lock()
         .map_err(|_| "貼圖狀態鎖定失敗")?
@@ -54,6 +55,15 @@ pub fn start(
                 let Ok(value) = serde_json::from_str::<Value>(&line) else {
                     continue;
                 };
+                if value["event"].as_str() == Some("ready") {
+                    let _ = ready_tx.try_send(Ok(()));
+                }
+                if value["event"].as_str() == Some("error") {
+                    let _ = ready_tx.try_send(Err(value["message"]
+                        .as_str()
+                        .unwrap_or("無法開啟 Mac 貼圖。")
+                        .to_string()));
+                }
                 match value["event"].as_str() {
                     Some("state") | Some("ready") => {
                         if let Ok(state) =
@@ -97,13 +107,20 @@ pub fn start(
                     _ => {}
                 }
             }
+            let _ = ready_tx.try_send(Err("Mac 貼圖元件在開啟前已結束。".to_string()));
             let _ = child.wait();
             if let Ok(mut map) = sessions().lock() {
                 map.remove(&id);
             }
         })
         .map_err(|e| e.to_string())?;
-    Ok(())
+    match ready_rx.recv_timeout(std::time::Duration::from_secs(8)) {
+        Ok(result) => result,
+        Err(_) => {
+            let _ = send(id, &json!({"action":"shutdown"}));
+            Err("Mac 貼圖視窗未能在時限內開啟，請查看應用程式日誌。".into())
+        }
+    }
 }
 pub fn run(app: tauri::AppHandle, record: StickerRecord, path: PathBuf, image: StickerImage) {
     let handle = app.clone();

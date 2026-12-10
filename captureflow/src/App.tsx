@@ -575,6 +575,8 @@ export default function App() {
           <section className="sidebar-card monitor-card">
             <h2>{t.monitors}</h2>
             <div className="monitor-buttons">
+              {navigator.platform.toLowerCase().includes("mac") && <button onClick={() => runCapture({kind: "monitor", deviceName: "virtual-desktop"})} disabled={!!busy}>{language === "en" ? "All displays" : "全部螢幕"}</button>}
+
               {monitors.map((monitor, index) => (
                 <button
                   key={monitor.deviceName}

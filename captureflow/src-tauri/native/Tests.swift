@@ -1,0 +1,91 @@
+import AppKit
+import CoreGraphics
+
+func fixture(_ width:Int,_ height:Int,_ start:Int=0)throws->CGImage {
+    var data=[UInt8](repeating:255,count:width*height*4)
+    for y in 0..<height {for x in 0..<width {
+        let i=(y*width+x)*4,row=y+start
+        data[i]=UInt8((row*37)%256);data[i+1]=UInt8((row*71)%256);data[i+2]=UInt8((x*13+row*23)%256)
+    }}
+    guard let provider=CGDataProvider(data:Data(data) as CFData),
+          let image=CGImage(width:width,height:height,bitsPerComponent:8,bitsPerPixel:32,bytesPerRow:width*4,
+            space:CGColorSpaceCreateDeviceRGB(),bitmapInfo:CGBitmapInfo(rawValue:CGImageAlphaInfo.premultipliedLast.rawValue),
+            provider:provider,decode:nil,shouldInterpolate:false,intent:.defaultIntent) else {
+        throw NativeError.message("fixture creation failed")
+    }
+    return image
+}
+func renderingTests()throws->J {
+    let pen:J=["type":"pen","strokeWidth":2,"points":[["x":0,"y":0],["x":100,"y":100],["x":200,"y":0]]]
+    try check(hitObject(pen,CGPoint(x:87.5,y:62.5),2),"smoothed pen must hit the rendered Bezier curve")
+    try check(!hitObject(pen,CGPoint(x:10,y:80),2),"smoothed pen must reject empty enclosed space")
+    let first=try fixture(64,80),next=try fixture(64,80,40)
+    let shared=try overlap(first,next)
+    try check(shared==40,"vertical overlap must use top-to-bottom image rows")
+    let combined=try appendImage(first,next,shared)
+    try check(combined.width==64 && combined.height==120,"stitched image dimensions")
+    let bytes=try pixels(combined),expected=try pixels(try fixture(64,120))
+    try check(bytes==expected,"stitched pixels must equal the original unscrolled content")
+
+    let source=try fixture(900,500)
+    let qa=ProcessInfo.processInfo.environment["CAPTUREFLOW_QA_DIR"]
+    let temp=qa ?? (NSTemporaryDirectory()+"captureflow-tests-"+UUID().uuidString)
+    try FileManager.default.createDirectory(atPath:temp,withIntermediateDirectories:true)
+    defer{if qa==nil{try? FileManager.default.removeItem(atPath:temp)}}
+    try writePNG(source,temp+"/desktop.png")
+    let request:J=["virtualDesktop":["x":-100,"y":0,"width":900,"height":500],"scale":1,
+        "imagePath":temp+"/desktop.png","outputPath":temp+"/selection.png","previewPath":temp+"/preview.png",
+        "preferencesPath":temp+"/preferences.json","english":false]
+    let canvas=try SelectorView(request)
+    canvas.selection=CGRect(x:100,y:80,width:600,height:320)
+    canvas.objects=[
+        ["id":"rect","type":"rectangle","x":130,"y":100,"width":70,"height":50,"color":"#ff3b30","strokeWidth":4],
+        ["id":"arrow","type":"arrow","x1":220,"y1":150,"x2":350,"y2":200,"cx":300,"cy":80,"color":"#ffb000","strokeWidth":4],
+        ["id":"pen","type":"pen","points":[["x":140,"y":200],["x":170,"y":220],["x":190,"y":200]],"color":"#1687ff","strokeWidth":5],
+        ["id":"number","type":"number","x":420,"y":150,"number":12,"size":40,"labelColor":"#ffffff","shape":"roundedRectangle","color":"#1687ff","strokeWidth":3],
+        ["id":"text","type":"text","x":150,"y":310,"text":"繁體中文 CaptureFlow","fontSize":30,"fontFamily":"PingFang TC","color":"#111111","outlineColor":"#ffffff","outlineWidth":2,"strokeWidth":3],
+        ["id":"mosaic","type":"mosaic","x":500,"y":230,"width":100,"height":80,"blockSize":12,"color":"#111111","strokeWidth":3]
+    ]
+    canvas.radius=20
+    let result=try canvas.makeResult(true)
+    let crop=try cgImage(temp+"/selection.png"),preview=try cgImage(temp+"/preview.png")
+    try check(crop.width==600 && crop.height==320,"native selection export dimensions")
+    try check(rect(result["selection"])==CGRect(x:0,y:80,width:600,height:320),"selection retains global negative desktop origin")
+    let objects=result["objects"] as? [J] ?? []
+    try check(objects.count==6 && n(objects[0],"x")==30 && n(objects[0],"y")==20,"editable object coordinates are crop relative")
+    try check(b(result,"pin"),"pin handoff")
+    let rgba=try pixels(crop)
+    try check(rgba[3]==0,"rounded selection retains transparent corner")
+    try check(try pixels(preview) != rgba,"native annotations are included in the composited preview")
+
+    // Exercise AppKit views and toolbar layout without reading a user's display.
+    canvas.show();canvas.overlay.display();canvas.toolbar.display()
+    guard let bitmap=canvas.bitmapImageRepForCachingDisplay(in:canvas.bounds) else {
+        throw NativeError.message("selector view cannot render")
+    }
+    canvas.cacheDisplay(in:canvas.bounds,to:bitmap)
+    if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-selector.png"))}
+    if let bar=canvas.toolbar.contentView,let bitmap=bar.bitmapImageRepForCachingDisplay(in:bar.bounds) {
+        bar.cacheDisplay(in:bar.bounds,to:bitmap)
+        if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-toolbar.png"))}
+    }
+    try check(canvas.toolbar.contentView!.subviews.allSatisfy{$0.frame.minY>=0},"toolbar must not clip controls")
+    canvas.overlay.orderOut(nil);canvas.toolbar.orderOut(nil)
+
+    let sticker=try StickerController(["record":["id":101,"imagePath":temp+"/preview.png",
+        "projectPath":temp+"/sample.captureflow.json","x":40,"y":40,"width":300,"height":160,
+        "opacity":200,"locked":false,"clickThrough":false]])
+    sticker.toggleLock(nil);try check(sticker.locked,"sticker lock")
+    sticker.togglePass(nil);try check(sticker.window.ignoresMouseEvents,"sticker click-through")
+    sticker.togglePass(nil);sticker.toggleLock(nil)
+    let before=sticker.window.frame.width;sticker.zoom(1.08)
+    try check(sticker.window.frame.width>before,"sticker resize")
+    let slider=NSSlider(value:128,minValue:40,maxValue:255,target:nil,action:nil)
+    sticker.opacity(slider);try check(n(sticker.record,"opacity")==128,"sticker opacity")
+    if let bar=sticker.toolbar.contentView,let bitmap=bar.bitmapImageRepForCachingDisplay(in:bar.bounds) {
+        bar.cacheDisplay(in:bar.bounds,to:bitmap)
+        if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-sticker-toolbar.png"))}
+    }
+    sticker.shutdown()
+    return ["passed":true,"checks":18]
+}

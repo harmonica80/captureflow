@@ -112,7 +112,7 @@ final class StickerController:NSObject,NSWindowDelegate {
         window.setFrameOrigin(CGPoint(x:screen.visibleFrame.minX+30,y:screen.visibleFrame.maxY-window.frame.height-100))
     }
     func stateChanged(_ event:String="state") {
-        if updating || closing{return}
+        if updating || closing || toolbar==nil || lockButton==nil{return}
         let r=window.frame
         record["x"]=Int(r.minX.rounded());record["y"]=Int((primaryHeight-r.maxY).rounded())
         record["width"]=Int(r.width.rounded());record["height"]=Int(r.height.rounded())

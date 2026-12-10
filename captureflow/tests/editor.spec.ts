@@ -515,3 +515,24 @@ test("visible interface text meets 4.5:1 in light/dark normal, hover, selected, 
   }
   await page.screenshot({ path: "../qa-artifacts/editor-dark-save-error.png", fullPage: true });
 });
+
+test("Mac exposes all displays and fonts, supports Command undo, and protects text inputs", async ({ page }) => {
+  await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true }));
+  await page.reload();
+  await page.getByRole("button", { name: "全部螢幕", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).qa.calls.filter((c: any) => c.command === "capture_monitor").at(-1)?.args.deviceName)).toBe("virtual-desktop");
+  await expect(page.locator(".annotation-editor")).toHaveAttribute("aria-busy", "false");
+  await draw(page);
+  await expect(page.locator("[data-object-id]")).toHaveCount(1);
+  await page.keyboard.press("Meta+z");
+  await expect(page.locator("[data-object-id]")).toHaveCount(0);
+  await page.keyboard.press("Meta+Shift+z");
+  await expect(page.locator("[data-object-id]")).toHaveCount(1);
+  await page.getByRole("button", { name: "文字", exact: true }).click();
+  await expect(page.getByRole("combobox", { name: "字型", exact: true }).locator("option").first()).toHaveText("PingFang TC");
+  await page.locator(".settings-card summary").click();
+  const input = page.locator("#capture-shortcut");
+  await input.focus();
+  await input.press("Meta+z");
+  await expect(page.locator("[data-object-id]")).toHaveCount(1);
+});
