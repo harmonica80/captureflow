@@ -937,15 +937,36 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         // receive it even if the window server has not yet removed the window.
         // Each step runs from the run loop so the hide is flushed before we scroll.
         overlay.ignoresMouseEvents=true;overlay.orderOut(nil)
+        let area=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
         DispatchQueue.main.asyncAfter(deadline:.now()+0.15) {
-            CGWarpMouseCursorPosition(origin)
+            // Prefer the pointer the user scrolled with when it is inside the
+            // selection; virtual machines often ignore cursor warps, which left
+            // the scroll landing wherever the real pointer was.
+            var point=origin
+            if let cursor=CGEvent(source:nil)?.location,area.insetBy(dx:4,dy:4).contains(cursor) {point=cursor}
+            else {CGWarpMouseCursorPosition(origin)}
             let source=CGEventSource(stateID:.hidSystemState)
             if let wheel=CGEvent(scrollWheelEvent2Source:source,units:.pixel,wheelCount:1,
                 wheel1:-Int32(max(20,r.height/self.scale*0.45)),wheel2:0,wheel3:0) {
-                wheel.location=origin;wheel.post(tap:.cghidEventTap)
+                wheel.location=point
+                // Deliver straight to the app that owns the window under the
+                // selection so routing does not depend on the pointer position.
+                if let pid=self.ownerPid(at:point) {wheel.postToPid(pid)} else {wheel.post(tap:.cghidEventTap)}
             }
             DispatchQueue.main.asyncAfter(deadline:.now()+0.5) {self.finishScroll(r)}
         }
+    }
+    func ownerPid(at point:CGPoint)->pid_t? {
+        let own=ProcessInfo.processInfo.processIdentifier
+        guard let list=CGWindowListCopyWindowInfo([.optionOnScreenOnly,.excludeDesktopElements],kCGNullWindowID) as? [[String:Any]] else{return nil}
+        for info in list {
+            guard let pid=info[kCGWindowOwnerPID as String] as? pid_t,pid != own,
+                  (info[kCGWindowLayer as String] as? Int ?? 1)==0,
+                  let b=info[kCGWindowBounds as String] as? [String:Any],
+                  let bounds=CGRect(dictionaryRepresentation:b as CFDictionary),bounds.contains(point) else{continue}
+            return pid
+        }
+        return nil
     }
     func finishScroll(_ r:CGRect) {
         defer {
