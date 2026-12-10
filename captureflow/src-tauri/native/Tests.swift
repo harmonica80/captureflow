@@ -60,21 +60,32 @@ func renderingTests()throws->J {
     try check(rgba[3]==0,"rounded selection retains transparent corner")
     try check(try pixels(preview) != rgba,"native annotations are included in the composited preview")
 
-    // Exercise AppKit views and toolbar layout without reading a user's display.
-    canvas.show();canvas.overlay.display();canvas.toolbar.display()
-    guard let bitmap=canvas.bitmapImageRepForCachingDisplay(in:canvas.bounds) else {
-        throw NativeError.message("selector view cannot render")
+    // Exercise AppKit views and the Windows-style toolbar without reading a user's display.
+    canvas.show();canvas.overlay.display()
+    func snapshot(_ name:String)throws {
+        guard let bitmap=canvas.bitmapImageRepForCachingDisplay(in:canvas.bounds) else {
+            throw NativeError.message("selector view cannot render")
+        }
+        canvas.cacheDisplay(in:canvas.bounds,to:bitmap)
+        if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/"+name))}
     }
-    canvas.cacheDisplay(in:canvas.bounds,to:bitmap)
-    if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-selector.png"))}
-    if let bar=canvas.toolbar.contentView,let bitmap=bar.bitmapImageRepForCachingDisplay(in:bar.bounds) {
-        bar.cacheDisplay(in:bar.bounds,to:bitmap)
+    try snapshot("native-selector.png")
+    guard let layout=canvas.toolbarLayout() else {throw NativeError.message("self-test: toolbar layout missing")}
+    try check(layout.bounds.height==toolSize && layout.bounds.width==toolSize*20,"toolbar is one row of twenty 44 pt buttons")
+    try check(layout.monitor.contains(layout.bounds),"toolbar stays on its display")
+    if let bitmap=canvas.bitmapImageRepForCachingDisplay(in:layout.bounds) {
+        canvas.cacheDisplay(in:layout.bounds,to:bitmap)
         if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-toolbar.png"))}
     }
-    try check(canvas.toolbar.contentView!.subviews.allSatisfy{$0.frame.minY>=0},"toolbar must not clip controls")
+    func center(_ button:String)->CGPoint {
+        let c=canvas.cell(layout,SelectorView.allButtons.firstIndex(of:button)!);return CGPoint(x:c.midX,y:c.midY)
+    }
+    try check(canvas.hitToolbar(center("rectangle"),layout)=="rectangle","toolbar hit testing")
     let count=canvas.objects.count
-    canvas.buttons["rectangle"]?.performClick(nil)
-    try check(canvas.tool=="rectangle","toolbar button action must select the rectangle tool")
+    canvas.press("rectangle")
+    try check(canvas.tool=="rectangle","toolbar button selects the rectangle tool")
+    canvas.press("rectangle");try check(canvas.tool==nil,"pressing the active tool again deselects it")
+    canvas.press("rectangle")
     func event(_ type:NSEvent.EventType,_ p:CGPoint)->NSEvent {
         NSEvent.mouseEvent(with:type,location:CGPoint(x:p.x/canvas.scale,y:canvas.bounds.height-p.y/canvas.scale),
             modifierFlags:[],timestamp:ProcessInfo.processInfo.systemUptime,windowNumber:canvas.overlay.windowNumber,
@@ -86,20 +97,41 @@ func renderingTests()throws->J {
     try check(canvas.objects.count==count+1 && str(canvas.objects.last!,"type")=="rectangle","native pointer events create an editable rectangle")
     canvas.undoAction(nil);try check(canvas.objects.count==count,"native undo restores preceding document")
     canvas.redoAction(nil);try check(canvas.objects.count==count+1,"native redo restores the new annotation")
-    canvas.overlay.orderOut(nil);canvas.toolbar.orderOut(nil)
+    let style=canvas.lineStyle;canvas.press("style");try check(canvas.lineStyle != style,"line style button cycles")
+    let before=canvas.size;canvas.press("thicker");try check(canvas.size==before+1,"thickness spinner increases width")
+    canvas.press("color");try check(canvas.colorTarget=="main","colour button opens the palette")
+    try snapshot("native-palette.png")
+    canvas.applyColor("main","#187bff");canvas.colorTarget=nil
+    try check(canvas.ink=="#187bff","palette colour applies")
+    canvas.press("number");canvas.press("numberLabel")
+    try check(canvas.colorTarget=="numberLabel","number text colour opens its palette")
+    canvas.applyColor("numberLabel",nil);canvas.colorTarget=nil
+    try check(canvas.labelInk==nil,"number text colour can be automatic")
+    canvas.press("text");try check(canvas.toolbarLayout()?.properties != nil,"text tool shows the outline row")
+    canvas.press("text")
+    canvas.radius=0;canvas.selected=nil
+    let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:3,wheel2:0,wheel3:0)
+    if let wheel=wheel,let scroll=NSEvent(cgEvent:wheel) {
+        canvas.scrollWheel(with:scroll);try check(canvas.radius != 0,"wheel adjusts corner radius")
+    }
+    canvas.radius=20
+    canvas.toggleLong(nil);try check(canvas.toolbarButtons.count==4,"scrolling capture keeps only the capture buttons")
+    try snapshot("native-long.png")
+    canvas.toggleLong(nil)
+    canvas.overlay.orderOut(nil)
 
     let sticker=try StickerController(["record":["id":101,"imagePath":temp+"/preview.png",
         "projectPath":temp+"/sample.captureflow.json","x":40,"y":40,"width":300,"height":160,
         "opacity":200,"locked":false,"clickThrough":false]])
-    sticker.lockButton.performClick(nil);try check(sticker.locked,"sticker lock")
-    sticker.passButton.performClick(nil);try check(sticker.window.ignoresMouseEvents,"sticker click-through")
+    sticker.toolbarClick(CGPoint(x:20,y:20));try check(sticker.locked,"sticker lock")
+    sticker.toolbarClick(CGPoint(x:180,y:20));try check(sticker.window.ignoresMouseEvents,"sticker click-through")
     sticker.togglePass(nil);sticker.toggleLock(nil)
-    let before=sticker.window.frame.width;sticker.zoom(1.08)
-    try check(sticker.window.frame.width>before,"sticker resize")
-    let slider=NSSlider(value:128,minValue:40,maxValue:255,target:nil,action:nil)
-    sticker.opacity(slider);try check(n(sticker.record,"opacity")==128,"sticker opacity")
-    if let bar=sticker.toolbar.contentView,let bitmap=bar.bitmapImageRepForCachingDisplay(in:bar.bounds) {
-        bar.cacheDisplay(in:bar.bounds,to:bitmap)
+    let width=sticker.window.frame.width;sticker.zoom(1.08)
+    try check(sticker.window.frame.width>width,"sticker resize")
+    sticker.toolbarClick(CGPoint(x:80,y:20));try check(n(sticker.record,"opacity")==184,"sticker opacity button")
+    sticker.bar.display()
+    if let bitmap=sticker.bar.bitmapImageRepForCachingDisplay(in:sticker.bar.bounds) {
+        sticker.bar.cacheDisplay(in:sticker.bar.bounds,to:bitmap)
         if let png=bitmap.representation(using:.png,properties:[:]) {try png.write(to:URL(fileURLWithPath:temp+"/native-sticker-toolbar.png"))}
     }
     sticker.shutdown()

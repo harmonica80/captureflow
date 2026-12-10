@@ -2,7 +2,7 @@ name: Build macOS test
 on:
   workflow_dispatch:
   push:
-    branches: [codex/macos-test]
+    branches: [codex/macos-test, claude/mac-ui-parity]
 permissions:
   contents: read
   actions: read
@@ -101,7 +101,7 @@ jobs:
           file "$APP/Contents/MacOS/captureflow"
           codesign --verify --strict "$APP/Contents/MacOS/captureflow-native"
           file "$APP/Contents/MacOS/captureflow-native"
-          ditto -c -k --sequesterRsrc --keepParent "$APP" "release/CaptureFlow-0.5.24-mac.2-${{ matrix.arch }}.zip"
+          ditto -c -k --sequesterRsrc --keepParent "$APP" "release/CaptureFlow-0.5.24-mac.3-${{ matrix.arch }}.zip"
           cp ../MAC_TESTING.md release/
           cd release
           shasum -a 256 *.zip > SHA256SUMS.txt

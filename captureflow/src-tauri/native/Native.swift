@@ -190,14 +190,6 @@ func appendImage(_ stitched:CGImage,_ current:CGImage,_ shared:Int)throws->CGIma
     guard let output=ctx.makeImage() else {throw NativeError.message("無法接合長截圖。")}
     return output
 }
-func recognize(_ image:CGImage)throws->String {
-    let request=VNRecognizeTextRequest();request.recognitionLevel = .accurate
-    let supported=try request.supportedRecognitionLanguages()
-    request.recognitionLanguages=["zh-Hant","en-US"].filter{supported.contains($0)}
-    request.usesLanguageCorrection=true
-    try VNImageRequestHandler(cgImage:image,options:[:]).perform([request])
-    return (request.results ?? []).compactMap{$0.topCandidates(1).first?.string}.joined(separator:"\n")
-}
 func diagnostics()throws->J {
     let request=VNRecognizeTextRequest();request.recognitionLevel = .accurate
     let languages=try request.supportedRecognitionLanguages()

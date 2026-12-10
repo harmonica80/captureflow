@@ -1,52 +1,124 @@
 import AppKit
 import CoreGraphics
 import ApplicationServices
-import UniformTypeIdentifiers
 import ImageIO
+
+// The capture overlay follows the shared toolbar and interaction spec, which
+// takes the Windows 0.5.23 selector as its reference: one row of 44 pt icon
+// buttons, a ten-colour palette, hover hints and wheel/keyboard shortcuts.
+// The toolbar, palette and hints are drawn inside the overlay view, as the
+// Windows selector draws them inside its single overlay window.
+
+func rgb(_ value:UInt32)->NSColor {
+    NSColor(srgbRed:CGFloat((value>>16)&255)/255,green:CGFloat((value>>8)&255)/255,blue:CGFloat(value&255)/255,alpha:1)
+}
+let toolSize:CGFloat=44
+let paletteColors=["#ff3b30","#252525","#ffffff","#f5b818","#ffd700","#34cf60","#187bff","#8e5ad0","#a0a0a0","#9bdcff"]
+let uiInk=rgb(0x252525),uiPaper=rgb(0xfafafa),uiHover=rgb(0xe0ede6),uiSelected=rgb(0x9bdcff)
+let uiBorder=rgb(0x707582),uiDisabled=rgb(0x696969),selectionGreen=rgb(0xade774)
+
 class OverlayWindow:KeyWindow {
     weak var canvas:SelectorView?
     override func keyDown(with event:NSEvent) {canvas?.keyDown(with:event)}
 }
 class BarView:NSView {
-    override func draw(_ dirtyRect:NSRect) {background.setFill();bounds.fill()}
+    override func draw(_ dirtyRect:NSRect) {uiPaper.setFill();bounds.fill()}
 }
-final class SelectorView:NSView {
+
+/// Strokes one of the Windows toolbar glyphs. Coordinates are the Windows
+/// 44×44 icon coordinates, drawn at two thirds of their size and centred.
+func drawToolbarGlyph(_ index:Int,_ cell:CGRect,_ ink:NSColor,swatch:NSColor?=nil,style:String="solid") {
+    let scale:CGFloat=2.0/3.0,inset=toolSize*(1-scale)/2
+    func p(_ x:CGFloat,_ y:CGFloat)->CGPoint {CGPoint(x:cell.minX+inset+x*scale,y:cell.minY+inset+y*scale)}
+    func r(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat)->CGRect {CGRect(origin:p(x,y),size:CGSize(width:w*scale,height:h*scale))}
+    let path=NSBezierPath();path.lineWidth=2;path.lineCapStyle = .round;path.lineJoinStyle = .round
+    func poly(_ pts:[(CGFloat,CGFloat)],close:Bool=false) {
+        guard let first=pts.first else{return}
+        path.move(to:p(first.0,first.1));for q in pts.dropFirst(){path.line(to:p(q.0,q.1))}
+        if close{path.close()}
+    }
+    switch index {
+    case 0:path.appendRect(r(13,13,18,18))
+    case 1:path.appendOval(in:r(12,12,20,20))
+    case 2:poly([(13,31),(29,15),(33,19),(17,35),(12,36)],close:true)
+    case 3:poly([(12,31),(32,11)]);poly([(20,11),(32,11),(32,23)])
+    case 4:poly([(13,12),(31,12)]);poly([(22,12),(22,32)])
+    case 5,15:
+        if index==15{path.appendRoundedRect(r(9,12,26,20),xRadius:4*scale,yRadius:4*scale)}
+        else{path.appendOval(in:r(12,12,20,20))}
+        poly([(22,17),(22,27)]);poly([(19,19),(22,17)])
+    case 6:for row in 0..<2{for column in 0..<2{path.appendRect(r(13+CGFloat(column)*10,13+CGFloat(row)*10,8,8))}}
+    case 7:poly([(14,27),(25,14),(32,20),(21,33)],close:true);poly([(18,29),(27,29)])
+    case 8:
+        let box=r(13,13,18,18);(swatch ?? .red).setFill();box.fill()
+        ink.setStroke();let border=NSBezierPath(rect:box);border.lineWidth=1;border.stroke();return
+    case 9:path.move(to:p(33,31));path.curve(to:p(14,18),controlPoint1:p(33,20),controlPoint2:p(25,15))
+        poly([(14,18),(20,12)]);poly([(14,18),(21,24)])
+    case 10:poly([(12,22),(19,29),(33,14)])
+    case 11:poly([(14,14),(30,30)]);poly([(30,14),(14,30)])
+    case 12:poly([(14,13),(30,31)]);poly([(30,13),(14,31)]);path.appendOval(in:r(9,8,8,8));path.appendOval(in:r(9,28,8,8))
+    case 13:poly([(15,12),(29,12),(26,15),(26,21),(30,25),(14,25),(18,21),(18,15)],close:true);poly([(22,25),(22,34)])
+    case 14:poly([(13,31),(31,13)])
+    case 18:
+        poly([(10,22),(34,22)])
+        switch style {
+        case "dashed":path.setLineDash([8,5],count:2,phase:0)
+        case "dotted":path.lineCapStyle = .round;path.setLineDash([0.1,5],count:2,phase:0)
+        case "dashDot":path.setLineDash([8,4,0.1,4],count:4,phase:0)
+        default:break
+        }
+    case 19:path.move(to:p(11,31));path.curve(to:p(30,18),controlPoint1:p(11,20),controlPoint2:p(19,15))
+        poly([(30,18),(24,12)]);poly([(30,18),(23,24)])
+    case 20:poly([(13,15),(31,15)]);poly([(18,15),(18,12),(26,12),(26,15)]);poly([(15,17),(17,32),(27,32),(29,17)]);poly([(22,20),(22,28)])
+    default:return
+    }
+    ink.setStroke();path.stroke()
+}
+
+final class SelectorView:NSView,NSTextFieldDelegate {
     override var isFlipped:Bool {true}
     override var acceptsFirstResponder:Bool {true}
+    struct Layout {var bounds:CGRect;var properties:CGRect?;var monitor:CGRect;var columns:Int}
+    static let allButtons=["capture","long","cancel","pin","rectangle","ellipse","line","pen","arrow","text",
+        "number","rounded-number","mosaic","eraser","color","thickness","style","undo","redo","delete"]
+    static let tools=["rectangle","ellipse","line","pen","arrow","text","number","rounded-number","mosaic","eraser"]
     let request:J
     let desktop:CGRect
     let scale:CGFloat
     let original:CGImage
     var displayed:CGImage
     var selection:CGRect?
-    var toolbar:OverlayWindow!
     var overlay:OverlayWindow!
-    var tool="area",ink="#ff3b30",labelInk:Any?="#ffffff",lineStyle="solid"
+    var tool:String?
+    var ink="#ff3b30",numberFill="#ff3b30",labelInk:Any?="#ffffff",outlineInk="#ffffff",lineStyle="solid"
     var size:Double=3,fontSize:Double=32,numberSize:Double=32,numberValue=1,radius:Double=0,outline:Double=1
     var objects=[J](),undoStack=[[J]](),redoStack=[[J]]()
-    var selected:Int?,dragStart=CGPoint.zero,lastPoint=CGPoint.zero,cursor=CGPoint.zero
+    var selected:Int?,dragStart=CGPoint.zero,lastPoint=CGPoint.zero,cursor=CGPoint.zero,pointer=CGPoint.zero
     var startingRect:CGRect?,startingObject:J?,dragging=false,dragMode="",handle=""
     var draft:J?,done=false
-    var lastScrollTime:TimeInterval=0
+    var lastScrollTime:TimeInterval=0,wheelAccumulator:CGFloat=0
     var stitched:CGImage?,previous:CGImage?
     var windows=[CGRect](),hoverWindow:CGRect?
-    var buttons=[String:CFButton]()
-    var sizeField:NSTextField!,numberField:NSTextField!,radiusField:NSTextField!
-    var status:NSTextField!
-    var colorWell:NSColorWell!,textWell:NSColorWell!,outlineWell:NSColorWell!
+    var colorTarget:String?
+    var textField:NSTextField?,textIndex:Int?,textReplace=false
+    var numberEdit:(index:Int,digits:String,replace:Bool)?
+    var notice:String?
     var labelAutomatic=false
     var english:Bool {b(request,"english")}
+    var longActive:Bool {stitched != nil}
+    var editingValue:Bool {textField != nil || numberEdit != nil}
     func t(_ zh:String,_ en:String)->String {english ? en : zh}
     init(_ request:J)throws {
         self.request=request;desktop=rect(request["virtualDesktop"]);scale=max(1,n(request,"scale",1))
         original=try cgImage(str(request,"imagePath"));displayed=original
         super.init(frame:CGRect(x:0,y:0,width:desktop.width/scale,height:desktop.height/scale))
         let preferences=loadJSON(str(request,"preferencesPath"))
-        ink=str(preferences,"color","#ff3b30");lineStyle=str(preferences,"lineStyle","solid")
+        ink=str(preferences,"color","#ff3b30");numberFill=str(preferences,"numberColor",ink);lineStyle=str(preferences,"lineStyle","solid")
         labelAutomatic=b(preferences,"labelAutomatic");labelInk=labelAutomatic ? nil : str(preferences,"labelColor","#ffffff")
-        size=max(1,min(40,n(preferences,"strokeWidth",3)));fontSize=max(8,min(240,n(preferences,"fontSize",32)))
-        numberSize=max(12,min(160,n(preferences,"numberSize",32)));numberValue=1
-        radius=max(0,n(preferences,"radius"));outline=max(0,min(10,n(preferences,"outline",1)))
+        outlineInk=str(preferences,"outlineColor","#ffffff")
+        size=max(1,min(40,n(preferences,"strokeWidth",3)));fontSize=max(8,min(160,n(preferences,"fontSize",32)))
+        numberSize=max(18,min(96,n(preferences,"numberSize",32)));numberValue=1
+        radius=max(0,n(preferences,"radius"));outline=max(0,min(12,n(preferences,"outline",1)))
         if let initial=request["initialSelection"] as? J {
             selection=rect(initial).offsetBy(dx:-desktop.minX,dy:-desktop.minY)
         }
@@ -68,125 +140,197 @@ final class SelectorView:NSView {
         overlay.level = .screenSaver;overlay.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
         overlay.acceptsMouseMovedEvents=true;overlay.sharingType = .none
         addTrackingArea(NSTrackingArea(rect:bounds,options:[.mouseMoved,.activeAlways,.inVisibleRect],owner:self,userInfo:nil))
-        makeToolbar()
         NSApp.setActivationPolicy(.accessory);NSApp.activate(ignoringOtherApps:true)
         overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self)
-        if selection != nil {positionToolbar();toolbar.orderFront(nil)}
     }
-    func makeToolbar() {
-        let screen=NSScreen.screens.first(where:{$0.frame.contains(NSEvent.mouseLocation)}) ?? NSScreen.main!
-        let width=min(1080,(NSScreen.screens.map{$0.visibleFrame.width}.min() ?? screen.visibleFrame.width)-20)
-        let bar=BarView(frame:CGRect(x:0,y:0,width:width,height:136))
-        toolbar=OverlayWindow(contentRect:bar.bounds,styleMask:[.borderless],backing:.buffered,defer:false)
-        toolbar.canvas=self;toolbar.contentView=bar;toolbar.isReleasedWhenClosed=false
-        toolbar.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+1)
-        toolbar.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary,.stationary]
-        toolbar.sharingType = .none;toolbar.appearance=NSAppearance(named:.darkAqua)
-        var x:CGFloat=6,y:CGFloat=102
-        func add(_ view:NSView,_ width:CGFloat) {
-            if x+width>bar.bounds.width-6{x=6;y-=32}
-            view.frame=CGRect(x:x,y:y,width:width,height:28);bar.addSubview(view);x+=width+4
+
+    // MARK: Geometry shared with the Windows layout
+    var screenRects:[CGRect] {
+        let union=NSScreen.screens.reduce(CGRect.null){$0.union($1.frame)}
+        let screens=NSScreen.screens.map{CGRect(x:$0.frame.minX-union.minX,y:union.maxY-$0.frame.maxY,width:$0.frame.width,height:$0.frame.height)}
+            .map{$0.intersection(bounds)}.filter{!$0.isNull && $0.width>0 && $0.height>0}
+        return screens.isEmpty ? [bounds] : screens
+    }
+    func points(_ r:CGRect)->CGRect {r.applying(CGAffineTransform(scaleX:1/scale,y:1/scale))}
+    var toolbarButtons:[String] {longActive ? Array(Self.allButtons.prefix(4)) : Self.allButtons}
+    func monitor(for r:CGRect)->CGRect {
+        screenRects.max{a,c in
+            let x=a.intersection(r),y=c.intersection(r)
+            return (x.isNull ? 0 : x.width*x.height) < (y.isNull ? 0 : y.width*y.height)
+        } ?? bounds
+    }
+    func toolbarLayout()->Layout? {
+        guard let selection=selection,selection.width>=2,selection.height>=2 else{return nil}
+        let r=points(selection),screen=monitor(for:r),count=toolbarButtons.count
+        let columns=max(1,min(count,Int(screen.width/toolSize)))
+        let width=CGFloat(columns)*toolSize,height=CGFloat((count+columns-1)/columns)*toolSize
+        let showProperties = !longActive && tool=="text"
+        let total=height+(showProperties ? toolSize:0)
+        let left=min(max(r.minX,screen.minX),max(screen.minX,screen.maxX-width))
+        let below=max(r.maxY+12,screen.minY),above=r.minY-12-total
+        let top:CGFloat
+        if below+total<=screen.maxY{top=below}
+        else if above>=screen.minY && above+total<=screen.maxY{top=above}
+        else{top=min(max(r.maxY-total,screen.minY),max(screen.minY,screen.maxY-total))}
+        return Layout(bounds:CGRect(x:left,y:top,width:width,height:height),
+            properties:showProperties ? CGRect(x:left,y:top+height,width:width,height:toolSize):nil,monitor:screen,columns:columns)
+    }
+    func cell(_ l:Layout,_ index:Int)->CGRect {
+        CGRect(x:l.bounds.minX+CGFloat(index%l.columns)*toolSize,y:l.bounds.minY+CGFloat(index/l.columns)*toolSize,width:toolSize,height:toolSize)
+    }
+    func spinner(_ cell:CGRect)->(field:CGRect,up:CGRect,down:CGRect) {
+        let field=CGRect(x:cell.minX+1,y:cell.minY+6,width:cell.width-2,height:cell.height-12)
+        let splitX=field.maxX-15,splitY=field.midY
+        return (field,CGRect(x:splitX,y:field.minY+1,width:field.maxX-1-splitX,height:splitY-field.minY-1),
+            CGRect(x:splitX,y:splitY,width:field.maxX-1-splitX,height:field.maxY-1-splitY))
+    }
+    func propertyCells(_ panel:CGRect)->(CGRect,CGRect) {
+        let top=panel.minY+4,height=panel.height-8,middle=min(panel.minX+108,panel.minX+panel.width/2)
+        return (CGRect(x:panel.minX+4,y:top,width:middle-panel.minX-4,height:height),
+            CGRect(x:middle+4,y:top,width:min(middle+164,panel.maxX-4)-middle-4,height:height))
+    }
+    func outlineSpinner(_ cell:CGRect)->CGRect {CGRect(x:max(cell.maxX-48,cell.minX),y:cell.minY,width:min(48,cell.width),height:cell.height)}
+    func numberColorCells(_ cell:CGRect)->(label:CGRect,fill:CGRect) {
+        (CGRect(x:cell.minX,y:cell.minY,width:cell.width/2,height:cell.height),CGRect(x:cell.midX,y:cell.minY,width:cell.width/2,height:cell.height))
+    }
+    var numberToolActive:Bool {tool=="number"||tool=="rounded-number"}
+    func paletteRect(_ l:Layout)->CGRect {
+        let width:CGFloat=122,height:CGFloat=colorTarget=="numberLabel" ? 84:58
+        let colorCell=cell(l,Self.allButtons.firstIndex(of:"color")!)
+        let anchor:CGRect
+        switch colorTarget ?? "" {
+        case "outline":anchor=l.properties.map{propertyCells($0).0} ?? colorCell
+        case "numberLabel":anchor=numberColorCells(colorCell).label
+        case "numberBackground":anchor=numberColorCells(colorCell).fill
+        default:anchor=colorCell
         }
-        let tools:[(String,String,String)]=[
-            ("area","範圍","Area"),("pointer","選取","Select"),("rectangle","矩形","Rect"),
-            ("ellipse","圓形","Ellipse"),("line","線條","Line"),("arrow","箭頭","Arrow"),
-            ("pen","畫筆","Pen"),("text","文字","Text"),("number","編號","Number"),
-            ("rounded-number","圓角編號","Round #"),("mosaic","馬賽克","Mosaic"),("eraser","橡皮擦","Erase")]
-        for (key,zh,en) in tools {
-            let control=button(t(zh,en),self,#selector(chooseTool(_:)),key=="rounded-number" ? 78 : 58)
-            control.identifier=NSUserInterfaceItemIdentifier(key);buttons[key]=control;add(control,control.frame.width)
+        let left=min(max(anchor.midX-width/2,l.monitor.minX),max(l.monitor.minX,l.monitor.maxX-width))
+        let bottom=(l.properties ?? l.bounds).maxY
+        let top=bottom+4+height<=l.monitor.maxY ? bottom+4 : max(l.monitor.minY,l.bounds.minY-4-height)
+        return CGRect(x:left,y:top,width:width,height:height)
+    }
+    /// nil = outside the swatches; .some(nil) = automatic number ink.
+    func paletteHit(_ p:CGPoint,_ l:Layout)->String?? {
+        let palette=paletteRect(l)
+        guard p.x>=palette.minX+6,p.x<palette.maxX-6,p.y>=palette.minY+6,p.y<palette.maxY-6 else{return nil}
+        if colorTarget=="numberLabel" && p.y>=palette.minY+56 {return .some(nil)}
+        let column=Int((p.x-palette.minX-6)/22),row=Int((p.y-palette.minY-6)/22)
+        return column<5 && row<2 ? .some(paletteColors[row*5+column]) : nil
+    }
+    func hitToolbar(_ p:CGPoint,_ l:Layout)->String? {
+        guard l.bounds.contains(p) else{return nil}
+        let index=Int((p.y-l.bounds.minY)/toolSize)*l.columns+Int((p.x-l.bounds.minX)/toolSize)
+        guard toolbarButtons.indices.contains(index) else{return nil}
+        let button=toolbarButtons[index],c=cell(l,index)
+        if button=="color" && numberToolActive && numberColorCells(c).label.contains(p){return "numberLabel"}
+        if button=="thickness" {
+            let s=spinner(c)
+            if s.up.contains(p){return "thicker"}
+            if s.down.contains(p){return "thinner"}
         }
-        x=6;y-=32
-        add(label(t("顏色","Color")),36)
-        colorWell=NSColorWell(frame:.zero);colorWell.color=color(ink);colorWell.target=self;colorWell.action=#selector(changeColor(_:));add(colorWell,40)
-        add(label("A"),16)
-        textWell=NSColorWell(frame:.zero);textWell.color=color(labelInk as? String ?? "#ffffff");textWell.target=self;textWell.action=#selector(changeLabel(_:));add(textWell,40)
-        add(button(t("自動字色","Auto ink"),self,#selector(autoLabel(_:)),76),76)
-        let styles=NSPopUpButton(frame:.zero,pullsDown:false)
-        styles.addItems(withTitles:[t("實線","Solid"),t("虛線","Dashed"),t("點線","Dotted"),t("點畫線","Dash-dot")])
-        styles.selectItem(at:["solid","dashed","dotted","dashDot"].firstIndex(of:lineStyle) ?? 0)
-        styles.target=self;styles.action=#selector(changeStyle(_:));add(styles,84)
-        add(label(t("大小","Size")),30)
-        sizeField=NSTextField(string:String(Int(size)));sizeField.target=self;sizeField.action=#selector(changeSize(_:));add(sizeField,40)
-        add(button("−",self,#selector(smaller(_:)),27),27);add(button("+",self,#selector(larger(_:)),27),27)
-        add(label("#"),12)
-        numberField=NSTextField(string:String(numberValue));numberField.target=self;numberField.action=#selector(changeNumber(_:));add(numberField,44)
-        add(label(t("圓角","Radius")),36)
-        radiusField=NSTextField(string:String(Int(radius)));radiusField.target=self;radiusField.action=#selector(changeRadius(_:));add(radiusField,40)
-        add(label(t("描邊","Outline")),36)
-        outlineWell=NSColorWell(frame:.zero);outlineWell.color = .white;outlineWell.target=self;outlineWell.action=#selector(changeOutline(_:));add(outlineWell,34)
-        let border=NSPopUpButton(frame:.zero,pullsDown:false);border.addItems(withTitles:["0","1","2","3","4","6","8"])
-        border.selectItem(withTitle:String(Int(outline)));border.target=self;border.action=#selector(changeOutlineSize(_:));add(border,42)
-        x=6;y-=32
-        let actions:[(String,Selector,CGFloat)]=[
-            (t("復原","Undo"),#selector(undoAction(_:)),60),(t("重做","Redo"),#selector(redoAction(_:)),60),
-            (t("刪除","Delete"),#selector(deleteAction(_:)),60),(t("長截圖","Scroll"),#selector(toggleLong(_:)),70),
-            (t("向下擷取","Next page"),#selector(nextPage(_:)),85),(t("文字辨識","OCR"),#selector(ocr(_:)),75),
-            (t("置頂貼圖","Pin"),#selector(pinAction(_:)),80),(t("複製","Copy"),#selector(copyAction(_:)),65),
-            (t("儲存","Save"),#selector(saveAction(_:)),65),(t("完成","Done"),#selector(doneAction(_:)),65),
-            (t("取消","Cancel"),#selector(cancelAction(_:)),65)]
-        for (title,action,width) in actions {add(button(title,self,action,width),width)}
-        let extra=max(0,30-y)
-        if extra>0 {
-            for view in bar.subviews {view.setFrameOrigin(CGPoint(x:view.frame.minX,y:view.frame.minY+extra))}
-            bar.setFrameSize(CGSize(width:width,height:136+extra))
-            toolbar.setContentSize(bar.frame.size)
+        return button
+    }
+    func radiusButton(_ selection:CGRect)->CGRect {
+        let r=points(selection),size:CGFloat=44,gap:CGFloat=12
+        let left=r.maxX+gap+size<=bounds.width ? r.maxX+gap : (r.minX>=gap+size ? r.minX-gap-size : min(max(r.maxX-size,0),bounds.width-size))
+        let top=r.minY+size<=bounds.height ? r.minY : max(0,bounds.height-size)
+        return CGRect(x:left,y:top,width:size,height:size)
+    }
+
+    // MARK: Values shown on the toolbar
+    func thicknessValue()->Int {
+        if textField != nil{return Int(fontSize)}
+        if let i=selected,objects.indices.contains(i) {
+            let o=objects[i]
+            switch str(o,"type") {
+            case "text":return Int(n(o,"fontSize",fontSize))
+            case "number":return Int(n(o,"size",numberSize))
+            default:return Int(n(o,"strokeWidth",size))
+            }
         }
-        status=label(t("Enter 完成 · Esc 取消 · ⌘Z 復原 · 拖曳角點調整範圍","Enter done · Esc cancel · ⌘Z undo · Drag corners to resize"))
-        status.frame=CGRect(x:8,y:3,width:width-16,height:20);bar.addSubview(status)
-        NSColorPanel.shared.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+3)
-        NSColorPanel.shared.collectionBehavior=[.canJoinAllSpaces,.fullScreenAuxiliary]
-        updateTools()
+        if tool=="text"{return Int(fontSize)}
+        if numberToolActive{return Int(numberSize)}
+        return Int(size)
     }
-    func positionToolbar() {
-        guard let r=selection else{return}
-        let primaryHeight=CGDisplayBounds(CGMainDisplayID()).height
-        let center=CGPoint(x:(desktop.minX+r.midX)/scale,y:primaryHeight-(desktop.minY+r.midY)/scale)
-        let screen=NSScreen.screens.first(where:{$0.frame.contains(center)}) ?? NSScreen.main!
-        let bounds=screen.visibleFrame,w=toolbar.frame.width,h=toolbar.frame.height
-        let x=max(bounds.minX+5,min(bounds.maxX-w-5,center.x-w/2))
-        let below=primaryHeight-(desktop.minY+r.maxY)/scale-h-8
-        toolbar.setFrameOrigin(CGPoint(x:x,y:max(bounds.minY+5,min(bounds.maxY-h-5,below))))
+    func adjustThickness(_ step:Int) {
+        if let field=textField {fontSize=max(8,min(160,fontSize+Double(step*2)));styleTextField(field);needsDisplay=true;return}
+        if let i=selected,objects.indices.contains(i) {
+            remember();objects[i]=resized(objects[i],step);needsDisplay=true;return
+        }
+        if tool=="text"{fontSize=max(8,min(160,fontSize+Double(step*2)))}
+        else if numberToolActive{numberSize=max(18,min(96,numberSize+Double(step*2)))}
+        else{size=max(1,min(40,size+Double(step)))}
+        needsDisplay=true
     }
-    func updateTools() {
-        for (key,button) in buttons{button.marked=key==tool}
-        let active=selected.map{str(objects[$0],"type")} ?? tool
-        if active=="text"{sizeField.stringValue=String(Int(selected.map{n(objects[$0],"fontSize",fontSize)} ?? fontSize))}
-        else if active=="number"||active=="rounded-number"{sizeField.stringValue=String(Int(selected.map{n(objects[$0],"size",numberSize)} ?? numberSize))}
-        else{sizeField.stringValue=String(Int(size))}
-        numberField.stringValue=String(numberValue);needsDisplay=true
+    func resized(_ object:J,_ step:Int)->J {
+        var o=object
+        switch str(o,"type") {
+        case "text":o["fontSize"]=max(8,min(160,n(o,"fontSize",fontSize)+Double(step*2)))
+        case "number":o["size"]=max(18,min(96,n(o,"size",numberSize)+Double(step*2)))
+        case "mosaic":let w=max(1,min(40,n(o,"strokeWidth",size)+Double(step)));o["strokeWidth"]=w;o["blockSize"]=max(4,w*4)
+        default:o["strokeWidth"]=max(1,min(40,n(o,"strokeWidth",size)+Double(step)))
+        }
+        return o
     }
-    @objc func chooseTool(_ sender:NSButton) {tool=sender.identifier?.rawValue ?? "area";draft=nil;updateTools();overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self)}
     func remember() {undoStack.append(objects);if undoStack.count>100{undoStack.removeFirst()};redoStack=[]}
     func updateSelected(_ patch:J) {
         if let index=selected,objects.indices.contains(index) {remember();objects[index].merge(patch){_,new in new};needsDisplay=true}
     }
-    @objc func changeColor(_ sender:NSColorWell){ink=hex(sender.color);updateSelected(["color":ink])}
-    @objc func changeLabel(_ sender:NSColorWell){labelAutomatic=false;labelInk=hex(sender.color);updateSelected(["labelColor":labelInk!])}
-    @objc func autoLabel(_ sender:Any?){labelAutomatic=true;labelInk=nil;updateSelected(["labelColor":NSNull()])}
-    @objc func changeStyle(_ sender:NSPopUpButton){lineStyle=["solid","dashed","dotted","dashDot"][max(0,sender.indexOfSelectedItem)];updateSelected(["lineStyle":lineStyle])}
-    @objc func changeSize(_ sender:Any?) {
-        let value=max(1,min(240,sizeField.doubleValue))
-        if let i=selected {
-            let type=str(objects[i],"type")
-            if type=="text"{fontSize=max(8,value);updateSelected(["fontSize":fontSize])}
-            else if type=="number"{numberSize=max(12,value);updateSelected(["size":numberSize])}
-            else{size=min(40,value);updateSelected(["strokeWidth":size])}
-        } else if tool=="text"{fontSize=max(8,value)}
-        else if tool=="number"||tool=="rounded-number"{numberSize=max(12,value)}
-        else{size=min(40,value)}
-        updateTools()
+    func applyColor(_ target:String,_ value:String?) {
+        switch target {
+        case "numberLabel":
+            labelAutomatic=value==nil;labelInk=value
+            if let i=selected,objects.indices.contains(i),str(objects[i],"type")=="number"{updateSelected(["labelColor":value ?? NSNull()])}
+        case "numberBackground":
+            numberFill=value ?? numberFill
+            if let i=selected,objects.indices.contains(i),str(objects[i],"type")=="number"{updateSelected(["color":numberFill])}
+        case "outline":
+            outlineInk=value ?? outlineInk
+            if let field=textField{styleTextField(field)}
+            else if let i=selected,objects.indices.contains(i),str(objects[i],"type")=="text"{updateSelected(["outlineColor":outlineInk])}
+        default:
+            ink=value ?? ink
+            if let field=textField{styleTextField(field)}
+            else{updateSelected(["color":ink])}
+        }
     }
-    @objc func smaller(_ sender:Any?){sizeField.doubleValue=max(1,sizeField.doubleValue-1);changeSize(nil)}
-    @objc func larger(_ sender:Any?){sizeField.doubleValue+=1;changeSize(nil)}
-    @objc func changeNumber(_ sender:Any?){numberValue=max(1,numberField.integerValue);updateSelected(["number":numberValue]);updateTools()}
-    @objc func changeRadius(_ sender:Any?){radius=max(0,min(240,radiusField.doubleValue));needsDisplay=true}
-    @objc func changeOutline(_ sender:NSColorWell){updateSelected(["outlineColor":hex(sender.color)])}
-    @objc func changeOutlineSize(_ sender:NSPopUpButton){outline=Double(sender.titleOfSelectedItem ?? "1") ?? 1;updateSelected(["outlineWidth":outline])}
+    func cycleStyle() {
+        let styles=["solid","dashed","dotted","dashDot"]
+        lineStyle=styles[((styles.firstIndex(of:lineStyle) ?? 0)+1)%styles.count]
+        if let i=selected,objects.indices.contains(i),["rectangle","ellipse","line","arrow"].contains(str(objects[i],"type")) {
+            updateSelected(["lineStyle":lineStyle])
+        }
+    }
     @objc func undoAction(_ sender:Any?){if let last=undoStack.popLast(){redoStack.append(objects);objects=last;selected=nil;needsDisplay=true}}
     @objc func redoAction(_ sender:Any?){if let last=redoStack.popLast(){undoStack.append(objects);objects=last;selected=nil;needsDisplay=true}}
     @objc func deleteAction(_ sender:Any?){if let index=selected,objects.indices.contains(index){remember();objects.remove(at:index);selected=nil;needsDisplay=true}}
-    func message(_ text:String){status.stringValue=text}
+    func message(_ text:String){notice=text;needsDisplay=true}
+    func press(_ button:String) {
+        switch button {
+        case "capture":doneAction(nil)
+        case "cancel":cancelAction(nil)
+        case "pin":pinAction(nil)
+        case "long":commitValue();toggleLong(nil)
+        case "color":
+            let target=numberToolActive ? "numberBackground":"main"
+            colorTarget=colorTarget==target ? nil:target
+        case "numberLabel":colorTarget=colorTarget=="numberLabel" ? nil:"numberLabel"
+        case "thicker":adjustThickness(1)
+        case "thinner":adjustThickness(-1)
+        case "thickness":break
+        case "style":cycleStyle()
+        case "undo":if editingValue{cancelValue()}else{undoAction(nil)}
+        case "redo":redoAction(nil)
+        case "delete":deleteAction(nil)
+        default:
+            if Self.tools.contains(button) {
+                commitValue();tool=tool==button ? nil:button;selected=nil;draft=nil
+            }
+        }
+        needsDisplay=true
+    }
+
+    // MARK: Pointer input
     func local(_ event:NSEvent)->CGPoint {
         let p=convert(event.locationInWindow,from:nil)
         return CGPoint(x:max(0,min(desktop.width,p.x*scale)),y:max(0,min(desktop.height,p.y*scale)))
@@ -203,20 +347,58 @@ final class SelectorView:NSView {
         if key.contains("n"){top=min(p.y,bottom-2)};if key.contains("s"){bottom=max(p.y,top+2)}
         return CGRect(x:left,y:top,width:right-left,height:bottom-top).intersection(CGRect(origin:.zero,size:desktop.size))
     }
+    func overControls(_ p:CGPoint)->Bool {
+        guard let l=toolbarLayout() else{return false}
+        if l.bounds.contains(p) || (l.properties?.contains(p) ?? false){return true}
+        if colorTarget != nil && paletteRect(l).contains(p){return true}
+        return !longActive && radiusButton(selection!).contains(p)
+    }
     override func mouseMoved(with event:NSEvent) {
-        cursor=local(event)
+        cursor=local(event);pointer=convert(event.locationInWindow,from:nil)
         if selection==nil {hoverWindow=windows.first{$0.contains(cursor)}}
+        (overControls(pointer) || longActive ? NSCursor.arrow : NSCursor.crosshair).set()
         needsDisplay=true
     }
     override func mouseDown(with event:NSEvent) {
-        overlay.makeFirstResponder(self);dragStart=local(event);lastPoint=dragStart;dragging=true;startingRect=selection;draft=nil
+        let view=convert(event.locationInWindow,from:nil)
+        dragStart=local(event);lastPoint=dragStart;startingRect=selection;draft=nil;notice=nil
+        if let selection=selection,let l=toolbarLayout() {
+            if event.clickCount==2 {
+                if hitToolbar(view,l)==nil && tool != "eraser" {
+                    commitValue()
+                    if let i=objects.indices.reversed().first(where:{hitObject(objects[$0],dragStart,5*scale)}){editValue(i)}
+                }
+                return
+            }
+            if let target=colorTarget {
+                if let hit=paletteHit(view,l) {
+                    applyColor(target=="main" && tool=="text" && event.modifierFlags.contains(.shift) ? "outline":target,hit)
+                    colorTarget=nil;needsDisplay=true;return
+                }
+                if paletteRect(l).contains(view){return}
+            }
+            if let panel=l.properties,panel.contains(view) {
+                let (first,second)=propertyCells(panel),s=spinner(outlineSpinner(second))
+                if first.contains(view){colorTarget=colorTarget=="outline" ? nil:"outline"}
+                else if s.up.contains(view){adjustOutline(1)}
+                else if s.down.contains(view){adjustOutline(-1)}
+                needsDisplay=true;return
+            }
+            if let button=hitToolbar(view,l) {
+                if !["color","numberLabel"].contains(button){colorTarget=nil}
+                press(button);return
+            }
+            colorTarget=nil
+            if longActive{needsDisplay=true;return}
+            commitValue()
+            if radiusButton(selection).insetBy(dx:-8,dy:-8).contains(view) {
+                radius=radius==0 ? min(32,Double(min(selection.width,selection.height))/2):0
+                needsDisplay=true;return
+            }
+        }
+        overlay.makeFirstResponder(self);dragging=true
         guard let r=selection else {dragMode="new";return}
-        if tool=="area" {
-            if stitched != nil {stitched=nil;previous=nil;message(t("範圍已變更，長截圖已重設","Area changed; scrolling capture reset"))}
-            handle=handleAt(dragStart,r)
-            dragMode = !handle.isEmpty ? "resize" : (r.contains(dragStart) ? "move" : "new")
-            if dragMode=="new"{selection=nil;objects=[];selected=nil}
-        } else if tool=="pointer" || tool=="eraser" {
+        if tool==nil || tool=="eraser" {
             if let i=selected,objects.indices.contains(i) {
                 let o=objects[i]
                 if str(o,"type")=="arrow" && distance(point(o,"cx","cy"),dragStart)<=9*scale {
@@ -228,34 +410,35 @@ final class SelectorView:NSView {
             selected=objects.indices.reversed().first{hitObject(objects[$0],dragStart,5*scale)}
             if tool=="eraser"{deleteAction(nil);dragging=false;return}
             if let i=selected {
-                if event.clickCount==2 && str(objects[i],"type")=="text" {editText(i,dragStart);dragging=false;return}
                 remember();startingObject=objects[i];dragMode="object"
-                ink=str(objects[i],"color",ink);colorWell.color=color(ink)
-                if str(objects[i],"type")=="number"{numberValue=Int(n(objects[i],"number",1));numberSize=n(objects[i],"size",32)}
-            } else{dragMode=""}
-            updateTools()
+                if str(objects[i],"type")=="number"{numberSize=n(objects[i],"size",numberSize)}
+                needsDisplay=true;return
+            }
+            handle=handleAt(dragStart,r)
+            dragMode = !handle.isEmpty ? "resize" : (r.contains(dragStart) ? "move" : "new")
+            if dragMode=="new"{selection=nil;objects=[];selected=nil}
         } else if r.contains(dragStart) {
             selected=nil
-            if tool=="text"{editText(nil,dragStart);dragging=false;return}
-            var object:J=["id":UUID().uuidString,"type":tool,"color":ink,"strokeWidth":size,"lineStyle":lineStyle]
-            if ["rectangle","ellipse","mosaic"].contains(tool) {
+            if tool=="text"{beginText(nil,dragStart);dragging=false;return}
+            var object:J=["id":UUID().uuidString,"type":tool!,"color":ink,"strokeWidth":size,"lineStyle":lineStyle]
+            if ["rectangle","ellipse","mosaic"].contains(tool!) {
                 object.merge(["x":dragStart.x,"y":dragStart.y,"width":0,"height":0,"blockSize":max(4,size*4)]){_,v in v}
-            } else if ["arrow","line"].contains(tool) {
+            } else if ["arrow","line"].contains(tool!) {
                 object.merge(["x1":dragStart.x,"y1":dragStart.y,"x2":dragStart.x,"y2":dragStart.y,
                     "cx":dragStart.x,"cy":dragStart.y]){_,v in v}
             } else if tool=="pen"{object["points"]=[["x":dragStart.x,"y":dragStart.y]]}
-            else if tool=="number"||tool=="rounded-number" {
-                object.merge(["type":"number","shape":tool=="number" ? "circle":"roundedRectangle",
+            else if numberToolActive {
+                object.merge(["type":"number","shape":tool=="number" ? "circle":"roundedRectangle","color":numberFill,
                     "x":dragStart.x,"y":dragStart.y,"size":numberSize,"number":numberValue,
                     "labelColor":labelInk ?? NSNull()]){_,v in v}
-                remember();objects.append(object);numberValue+=1;dragging=false;updateTools();return
+                remember();objects.append(object);numberValue+=1;dragging=false;needsDisplay=true;return
             }
             draft=object;dragMode="draw"
-        }
+        } else {dragging=false}
         needsDisplay=true
     }
     override func mouseDragged(with event:NSEvent) {
-        let p=local(event);cursor=p
+        let p=local(event);cursor=p;pointer=convert(event.locationInWindow,from:nil)
         switch dragMode {
         case "new":
             selection=CGRect(x:min(p.x,dragStart.x),y:min(p.y,dragStart.y),width:abs(p.x-dragStart.x),height:abs(p.y-dragStart.y))
@@ -294,126 +477,439 @@ final class SelectorView:NSView {
         if dragMode=="new",distance(p,dragStart)<4*scale {selection=hoverWindow}
         if let o=draft {remember();objects.append(o);draft=nil}
         if let r=selection,r.width<2||r.height<2{selection=nil}
-        dragging=false;dragMode=""
-        if selection != nil{positionToolbar();toolbar.orderFront(nil)}
-        if event.clickCount==2 && tool=="area"{doneAction(nil)}
+        dragging=false;dragMode="";needsDisplay=true
+    }
+
+    // MARK: Editing text and numbers in place
+    func styleTextField(_ field:NSTextField) {
+        let pointSize=CGFloat(fontSize)/scale
+        field.font=NSFont(name:"PingFang TC",size:pointSize) ?? NSFont.systemFont(ofSize:pointSize)
+        field.textColor=color(ink)
+        field.sizeToFit()
+        field.frame.size.width=max(field.frame.width+pointSize,120)
+    }
+    func beginText(_ index:Int?,_ p:CGPoint) {
+        commitValue()
+        let field=NSTextField(string:"")
+        field.isBordered=false;field.drawsBackground=false;field.focusRingType = .none;field.isEditable=true
+        field.delegate=self;field.cell?.wraps=false;field.cell?.isScrollable=true
+        var origin=CGPoint(x:p.x,y:p.y)
+        if let i=index,objects.indices.contains(i) {
+            let o=objects[i];field.stringValue=str(o,"text");fontSize=n(o,"fontSize",fontSize)
+            ink=str(o,"color",ink);outlineInk=str(o,"outlineColor",outlineInk);outline=n(o,"outlineWidth",outline)
+            origin=CGPoint(x:n(o,"x"),y:n(o,"y")-fontSize)
+        }
+        textIndex=index;textReplace=index != nil;textField=field
+        styleTextField(field)
+        field.setFrameOrigin(CGPoint(x:origin.x/scale,y:origin.y/scale))
+        addSubview(field);overlay?.makeFirstResponder(field)
+        if index != nil{field.selectText(nil)}
         needsDisplay=true
     }
-    func editText(_ index:Int?,_ p:CGPoint) {
-        let alert=NSAlert();alert.messageText=t("輸入文字","Enter text")
-        let field=NSTextField(frame:CGRect(x:0,y:0,width:420,height:80))
-        field.stringValue=index.map{str(objects[$0],"text")} ?? ""
-        field.font=NSFont.systemFont(ofSize:18);alert.accessoryView=field
-        alert.addButton(withTitle:t("確定","OK"));alert.addButton(withTitle:t("取消","Cancel"))
-        alert.window.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+2)
-        if alert.runModal() == .alertFirstButtonReturn && !field.stringValue.isEmpty {
-            remember()
-            if let i=index{objects[i]["text"]=field.stringValue}
-            else{objects.append(["id":UUID().uuidString,"type":"text","x":p.x,"y":p.y+fontSize,
-                "text":field.stringValue,"fontSize":fontSize,"fontFamily":"PingFang TC","color":ink,"strokeWidth":size,
-                "bold":false,"italic":false,"outlineColor":hex(outlineWell.color),"outlineWidth":outline])}
+    func editValue(_ index:Int) {
+        guard objects.indices.contains(index) else{return}
+        selected=index
+        switch str(objects[index],"type") {
+        case "text":beginText(index,.zero)
+        case "number":numberEdit=(index,String(Int(n(objects[index],"number",1))),true)
+        default:break
         }
-        overlay.makeKeyAndOrderFront(nil);overlay.makeFirstResponder(self);needsDisplay=true
+        needsDisplay=true
     }
+    func commitValue() {
+        if let field=textField {
+            let text=field.stringValue
+            field.removeFromSuperview();textField=nil
+            if let i=textIndex,objects.indices.contains(i) {
+                remember()
+                if text.isEmpty{objects.remove(at:i);selected=nil}
+                else{objects[i].merge(["text":text,"fontSize":fontSize,"color":ink,"outlineColor":outlineInk,"outlineWidth":outline]){_,v in v}}
+            } else if !text.isEmpty {
+                let origin=CGPoint(x:field.frame.minX*scale,y:field.frame.minY*scale)
+                remember()
+                objects.append(["id":UUID().uuidString,"type":"text","x":origin.x,"y":origin.y+fontSize,
+                    "text":text,"fontSize":fontSize,"fontFamily":"PingFang TC","color":ink,"strokeWidth":size,
+                    "bold":false,"italic":false,"outlineColor":outlineInk,"outlineWidth":outline])
+            }
+            textIndex=nil;overlay?.makeFirstResponder(self)
+        }
+        if let edit=numberEdit {
+            numberEdit=nil
+            if let value=Int(edit.digits),value>0,objects.indices.contains(edit.index) {
+                remember();objects[edit.index]["number"]=value;numberValue=max(numberValue,value+1)
+            }
+        }
+        needsDisplay=true
+    }
+    func cancelValue() {
+        textField?.removeFromSuperview();textField=nil;textIndex=nil;numberEdit=nil
+        overlay?.makeFirstResponder(self);needsDisplay=true
+    }
+    func control(_ control:NSControl,textView:NSTextView,doCommandBy selector:Selector)->Bool {
+        if selector==#selector(NSResponder.insertNewline(_:)){commitValue();return true}
+        if selector==#selector(NSResponder.cancelOperation(_:)){cancelValue();return true}
+        return false
+    }
+    func controlTextDidChange(_ obj:Notification) {
+        textReplace=false
+        if let field=textField{styleTextField(field)}
+        needsDisplay=true
+    }
+    func adjustOutline(_ step:Int) {
+        outline=max(0,min(12,outline+Double(step)))
+        if textField==nil,let i=selected,objects.indices.contains(i),str(objects[i],"type")=="text"{updateSelected(["outlineWidth":outline])}
+        needsDisplay=true
+    }
+
+    // MARK: Keyboard and wheel
     override func keyDown(with event:NSEvent) {
         let text=event.charactersIgnoringModifiers ?? "",command=event.modifierFlags.contains(.command)
+        if var edit=numberEdit {
+            switch event.keyCode {
+            case 53:cancelValue()
+            case 36,76:commitValue()
+            case 51:if edit.replace{edit.digits=""};edit.replace=false;edit.digits=String(edit.digits.dropLast());numberEdit=edit
+            case 117:if edit.replace{edit.digits="";edit.replace=false;numberEdit=edit}
+            default:
+                if let c=event.characters,c.count==1,c.allSatisfy({$0.isASCII && $0.isNumber}) {
+                    if edit.replace{edit.digits="";edit.replace=false}
+                    if edit.digits.count<4{edit.digits+=c};numberEdit=edit
+                }
+            }
+            needsDisplay=true;return
+        }
         if event.keyCode==53{cancelAction(nil);return}
-        if command && text=="z"{event.modifierFlags.contains(.shift) ? redoAction(nil) : undoAction(nil);return}
-        if command && text=="c"{copyAction(nil);return}
-        if command && text=="s"{saveAction(nil);return}
-        if event.keyCode==36{doneAction(nil);return}
+        if event.keyCode==36||event.keyCode==76{doneAction(nil);return}
+        if longActive{return}
+        if event.keyCode==120 {if dragMode.isEmpty,let i=selected{editValue(i)};return}
+        if command && text.lowercased()=="z"{event.modifierFlags.contains(.shift) ? redoAction(nil) : undoAction(nil);return}
+        if command && text.lowercased()=="y"{redoAction(nil);return}
         if event.keyCode==51 || event.keyCode==117{deleteAction(nil);return}
-        if [123,124,125,126].contains(Int(event.keyCode)) {
+        if [123,124,125,126].contains(Int(event.keyCode)),dragMode.isEmpty,let r=selection {
             let step:CGFloat=event.modifierFlags.contains(.shift) ? 10:1
             let dx:CGFloat=event.keyCode==123 ? -step : (event.keyCode==124 ? step:0)
             let dy:CGFloat=event.keyCode==126 ? -step : (event.keyCode==125 ? step:0)
-            if let i=selected{remember();objects[i]=moved(objects[i],dx,dy)}
-            else if let r=selection {
-                let next=r.offsetBy(dx:dx,dy:dy)
-                if CGRect(origin:.zero,size:desktop.size).contains(next){selection=next;objects=objects.map{moved($0,dx,dy)}}
-            }
-            positionToolbar();needsDisplay=true;return
+            let next=r.offsetBy(dx:dx,dy:dy)
+            if CGRect(origin:.zero,size:desktop.size).contains(next){selection=next;objects=objects.map{moved($0,dx,dy)}}
+            needsDisplay=true
         }
-        let shortcuts=["r":"rectangle","e":"ellipse","a":"arrow","p":"pen","t":"text","n":"number","m":"mosaic","v":"pointer"]
-        if let next=shortcuts[text]{tool=next;updateTools()}
-    }
-    override func draw(_ dirtyRect:NSRect) {
-        NSImage(cgImage:displayed,size:bounds.size).draw(in:bounds,from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
-        NSColor.black.withAlphaComponent(0.48).setFill()
-        if let r=selection {
-            let local=r.applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
-            let shade=NSBezierPath(rect:bounds)
-            shade.append(NSBezierPath(roundedRect:local,xRadius:radius/scale,yRadius:radius/scale))
-            shade.windingRule = .evenOdd;shade.fill()
-            NSGraphicsContext.saveGraphicsState()
-            NSBezierPath(roundedRect:local,xRadius:radius/scale,yRadius:radius/scale).addClip()
-            NSGraphicsContext.current?.cgContext.scaleBy(x:1/scale,y:1/scale)
-            for object in objects{drawObject(object,displayed)};if let object=draft{drawObject(object,displayed)}
-            NSGraphicsContext.restoreGraphicsState()
-            NSColor.white.setStroke();let border=NSBezierPath(roundedRect:local,xRadius:radius/scale,yRadius:radius/scale);border.lineWidth=1;border.stroke()
-            if tool=="area" {
-                for p in corners(r).values {
-                    let h=CGRect(x:p.x/scale-3,y:p.y/scale-3,width:6,height:6)
-                    NSColor.white.setFill();h.fill();background.setStroke();NSBezierPath(rect:h).stroke()
-                }
-            }
-            if let i=selected,objects.indices.contains(i) {
-                let o=objects[i],bounds=objectBounds(o)
-                NSColor.white.setStroke();NSBezierPath(rect:bounds.applying(CGAffineTransform(scaleX:1/scale,y:1/scale))).stroke()
-                for p in corners(bounds).values{NSColor.white.setFill();CGRect(x:p.x/scale-3,y:p.y/scale-3,width:6,height:6).fill()}
-                if str(o,"type")=="arrow" {
-                    let p=point(o,"cx","cy");NSColor.white.setFill()
-                    NSBezierPath(ovalIn:CGRect(x:p.x/scale-5,y:p.y/scale-5,width:10,height:10)).fill()
-                }
-            }
-            let caption=stitched.map{"\(Int(r.width)) × \($0.height)"} ?? "\(Int(r.width)) × \(Int(r.height))"
-            drawCaption(caption,CGPoint(x:local.minX,y:max(0,local.minY-25)))
-            if let stitched=stitched {
-                let w:CGFloat=90,h=min(250,90*CGFloat(stitched.height)/CGFloat(stitched.width))
-                NSImage(cgImage:stitched,size:CGSize(width:w,height:h)).draw(
-                    in:CGRect(x:max(0,self.bounds.maxX-w-10),y:10,width:w,height:h),
-                    from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
-            }
-        } else {
-            bounds.fill()
-            if let r=hoverWindow {
-                NSColor.white.setStroke();NSBezierPath(rect:r.applying(CGAffineTransform(scaleX:1/scale,y:1/scale))).stroke()
-            }
-            drawCaption(t("拖曳框選／點選視窗 · Esc 取消","Drag area / click window · Esc cancel"),CGPoint(x:20,y:20))
-        }
-        if !dragging && tool=="area"{drawMagnifier()}
-    }
-    func drawCaption(_ text:String,_ p:CGPoint) {
-        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:12,weight:.medium),.foregroundColor:NSColor.white]
-        let size=(text as NSString).size(withAttributes:attrs),r=CGRect(x:p.x,y:p.y,width:size.width+12,height:23)
-        background.setFill();r.fill();(text as NSString).draw(at:CGPoint(x:p.x+6,y:p.y+3),withAttributes:attrs)
-    }
-    func drawMagnifier() {
-        let sample=CGRect(x:max(0,cursor.x-12),y:max(0,cursor.y-12),width:24,height:24)
-            .intersection(CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
-        guard sample.width>0,sample.height>0,let crop=displayed.cropping(to:sample) else{return}
-        let x=max(0,min(bounds.width-138,cursor.x/scale+20)),y=max(0,min(bounds.height-151,cursor.y/scale+24))
-        background.setFill();CGRect(x:x,y:y,width:134,height:150).fill()
-        NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current?.imageInterpolation = .none
-        NSImage(cgImage:crop,size:CGSize(width:120,height:120)).draw(in:CGRect(x:x+7,y:y+7,width:120,height:120),from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
-        NSGraphicsContext.restoreGraphicsState()
-        NSColor.white.setStroke();let cross=NSBezierPath();cross.move(to:CGPoint(x:x+67,y:y+7));cross.line(to:CGPoint(x:x+67,y:y+127))
-        cross.move(to:CGPoint(x:x+7,y:y+67));cross.line(to:CGPoint(x:x+127,y:y+67));cross.stroke()
-        drawCaption("\(Int(desktop.minX+cursor.x)), \(Int(desktop.minY+cursor.y))",CGPoint(x:x,y:y+127))
-    }
-    @objc func toggleLong(_ sender:Any?) {
-        guard let r=selection,let image=displayed.cropping(to:r) else{return}
-        if stitched != nil{stitched=nil;previous=nil;message(t("已結束長截圖模式","Scrolling mode ended"))}
-        else{stitched=image;previous=image;message(t("長截圖：滾輪向下或按向下擷取；Enter 完成","Scroll down or choose Next page; Enter to finish"))}
-        needsDisplay=true
     }
     override func scrollWheel(with event:NSEvent) {
         let now=ProcessInfo.processInfo.systemUptime
-        if stitched != nil && event.scrollingDeltaY < -0.1 && now-lastScrollTime>0.6 && now-event.timestamp<0.3 {
-            lastScrollTime=now;captureNext()
+        if longActive {
+            if event.scrollingDeltaY < -0.1 && now-lastScrollTime>0.6 && now-event.timestamp<0.3 {lastScrollTime=now;captureNext()}
+            return
+        }
+        // Trackpads report many small deltas; treat every 10 points as one wheel notch.
+        wheelAccumulator+=event.hasPreciseScrollingDeltas ? event.scrollingDeltaY/10 : event.scrollingDeltaY
+        guard abs(wheelAccumulator)>=1 else{return}
+        let step=wheelAccumulator>0 ? 1:-1;wheelAccumulator=0
+        let shift=event.modifierFlags.contains(.shift)
+        if numberEdit != nil{return}
+        if let field=textField {
+            if shift{adjustOutline(step)}else{fontSize=max(8,min(160,fontSize+Double(step*2)));styleTextField(field)}
+            needsDisplay=true;return
+        }
+        let p=local(event)
+        var target=objects.indices.reversed().first{hitObject(objects[$0],p,5*scale)}
+        if target==nil,let i=selected,objects.indices.contains(i),str(objects[i],"type")=="number",selection?.contains(p) ?? false {target=i}
+        if let i=target {
+            remember()
+            if shift && str(objects[i],"type")=="text" {
+                objects[i]["outlineWidth"]=max(0,min(12,n(objects[i],"outlineWidth",outline)+Double(step)));outline=n(objects[i],"outlineWidth")
+            } else{objects[i]=resized(objects[i],step)}
+            selected=i
+        } else if let r=selection {
+            radius=max(0,min(Double(min(r.width,r.height))/2,radius+Double(step*4)))
+        }
+        needsDisplay=true
+    }
+
+    // MARK: Drawing
+    override func draw(_ dirtyRect:NSRect) {
+        NSImage(cgImage:displayed,size:bounds.size).draw(in:bounds,from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+        NSColor.black.withAlphaComponent(0.48).setFill()
+        let corner=radius/scale
+        if let r=selection {
+            let local=points(r)
+            let shade=NSBezierPath(rect:bounds)
+            shade.append(NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner))
+            shade.windingRule = .evenOdd;shade.fill()
+            if !longActive {
+                NSGraphicsContext.saveGraphicsState()
+                NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner).addClip()
+                NSGraphicsContext.current?.cgContext.scaleBy(x:1/scale,y:1/scale)
+                for (i,object) in objects.enumerated() where !(textField != nil && i==textIndex){drawObject(object,displayed)}
+                if let object=draft{drawObject(object,displayed)}
+                NSGraphicsContext.restoreGraphicsState()
+            }
+            selectionGreen.setStroke();let border=NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner);border.lineWidth=3;border.stroke()
+            if !longActive {
+                NSColor.white.setFill()
+                for p in corners(r).values{CGRect(x:p.x/scale-5,y:p.y/scale-5,width:11,height:11).fill()}
+                drawRadiusButton(radiusButton(r))
+                drawSelectedObject()
+            }
+            if let stitched=stitched{drawLongPreview(stitched,local)}
+            let caption=stitched.map{t("長擷圖：請向下滾動 · \($0.width) × \($0.height) px","Scroll down to continue · \($0.width) × \($0.height) px")}
+                ?? t("\(Int(r.width)) × \(Int(r.height)) px · 圓角 \(Int(radius)) px","\(Int(r.width)) × \(Int(r.height)) px · radius \(Int(radius)) px")
+            let labelY=local.minY>=34 ? local.minY-28 : min(local.maxY+10,bounds.height-22)
+            drawLabel(caption,CGPoint(x:local.minX,y:labelY),height:22)
+            drawEditField()
+            if let l=toolbarLayout() {
+                drawToolbar(l)
+                if colorTarget != nil{drawPalette(l)}
+                else if !dragging,let button=hitToolbar(pointer,l){drawHint(button,l)}
+            }
+            drawEditHint()
+        } else {
+            bounds.fill()
+            if let r=hoverWindow {
+                selectionGreen.setStroke();let border=NSBezierPath(rect:points(r));border.lineWidth=3;border.stroke()
+            }
+            let instructions=t("移動游標偵測視窗 · 拖曳自由框選 · 滾輪調整圓角 · 方向鍵微調 · Enter 確認",
+                "Move to detect windows · Drag to select · Scroll for corner radius · Arrow keys nudge · Enter to confirm")
+            (instructions as NSString).draw(at:CGPoint(x:24,y:24),withAttributes:[.font:NSFont.systemFont(ofSize:14),.foregroundColor:rgb(0xfffff0)])
+            if !dragging{drawMagnifier()}
+        }
+        if let notice=notice {
+            let anchor=toolbarLayout().map{CGPoint(x:$0.bounds.minX,y:($0.properties ?? $0.bounds).maxY+34)} ?? CGPoint(x:24,y:48)
+            drawLabel(notice,anchor,height:24)
         }
     }
-    @objc func nextPage(_ sender:Any?){if stitched==nil{toggleLong(nil)};captureNext()}
+    func drawLabel(_ text:String,_ origin:CGPoint,height:CGFloat=24) {
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiPaper]
+        let size=(text as NSString).size(withAttributes:attrs)
+        let x=min(max(0,origin.x),max(0,bounds.width-size.width-16))
+        uiInk.setFill();CGRect(x:x,y:origin.y,width:size.width+16,height:height).fill()
+        (text as NSString).draw(at:CGPoint(x:x+8,y:origin.y+(height-size.height)/2),withAttributes:attrs)
+    }
+    func drawSelectedObject() {
+        guard let i=selected,objects.indices.contains(i),textField==nil else{return}
+        let o=objects[i],b=points(objectBounds(o))
+        NSColor.white.setStroke();NSBezierPath(rect:b).stroke()
+        for p in corners(b).values{NSColor.white.setFill();CGRect(x:p.x-3,y:p.y-3,width:6,height:6).fill()}
+        if str(o,"type")=="arrow" {
+            let p=point(o,"cx","cy");NSColor.white.setFill()
+            NSBezierPath(ovalIn:CGRect(x:p.x/scale-5,y:p.y/scale-5,width:10,height:10)).fill()
+        }
+    }
+    func drawRadiusButton(_ button:CGRect) {
+        rgb(0x187bff).setFill();NSColor.white.setStroke()
+        let outer=NSBezierPath(roundedRect:button,xRadius:6,yRadius:6);outer.lineWidth=2;outer.fill();outer.stroke()
+        let inner=NSBezierPath(roundedRect:button.insetBy(dx:11,dy:11),xRadius:4,yRadius:4);inner.lineWidth=2;inner.stroke()
+    }
+    func drawEditField() {
+        guard let field=textField else{return}
+        let frame=field.frame.insetBy(dx:-3,dy:-2)
+        NSColor.white.setStroke();let box=NSBezierPath(rect:frame);box.setLineDash([4,3],count:2,phase:0);box.stroke()
+    }
+    func drawLongPreview(_ stitched:CGImage,_ r:CGRect) {
+        var width=min(180,bounds.width-r.maxX-20),left=r.maxX+12
+        if width<90 {width=min(180,r.minX-20);left=r.minX-width-12}
+        guard width>=60 else{return}
+        let height=max(60,min(bounds.height-40,CGFloat(stitched.height)/CGFloat(stitched.width)*width))
+        let top=max(10,(bounds.height-height)/2)
+        NSImage(cgImage:stitched,size:CGSize(width:width,height:height)).draw(in:CGRect(x:left,y:top,width:width,height:height),
+            from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+    }
+    func drawToolbar(_ l:Layout) {
+        uiPaper.setFill();l.bounds.fill()
+        let glyphs:[String:Int]=["capture":10,"long":12,"cancel":11,"pin":13,"rectangle":0,"ellipse":1,"pen":2,"arrow":3,"text":4,
+            "number":5,"rounded-number":15,"mosaic":6,"eraser":7,"line":14,"color":8,"style":18,"undo":9,"redo":19,"delete":20]
+        for (index,button) in toolbarButtons.enumerated() {
+            let c=cell(l,index)
+            if button=="thickness"{drawSpinner(c,thicknessValue());continue}
+            if button=="color" && numberToolActive{drawNumberColorCells(c);continue}
+            let capture=index<4
+            let selectedState:Bool,enabled:Bool
+            switch button {
+            case "long":selectedState=longActive;enabled=true
+            case "color":selectedState=colorTarget=="main";enabled=true
+            case "undo":selectedState=false;enabled = !undoStack.isEmpty || editingValue
+            case "redo":selectedState=false;enabled = !redoStack.isEmpty
+            case "delete":selectedState=false;enabled=selected != nil
+            default:selectedState=tool==button;enabled=true
+            }
+            let hovered=enabled && c.contains(pointer)
+            let fill:NSColor
+            switch (capture,selectedState,hovered) {
+            case (true,true,_):fill=rgb(0xc6c6c6)
+            case (true,false,true):fill=rgb(0xcccccc)
+            case (true,false,false):fill=rgb(0xdadada)
+            case (false,true,_):fill=uiSelected
+            case (false,false,true):fill=uiHover
+            default:fill=uiPaper
+            }
+            fill.setFill();c.fill()
+            drawToolbarGlyph(glyphs[button] ?? -1,c,enabled ? uiInk:uiDisabled,swatch:color(ink),style:lineStyle)
+            if capture && selectedState{uiInk.setFill();CGRect(x:c.minX+14,y:c.minY+36,width:16,height:2).fill()}
+        }
+        if !longActive {
+            let first=cell(l,4)
+            uiBorder.setFill()
+            if 4%l.columns==0{CGRect(x:l.bounds.minX+7,y:first.minY,width:l.bounds.width-14,height:1).fill()}
+            else{CGRect(x:first.minX,y:first.minY+8,width:1,height:toolSize-16).fill()}
+        }
+        if let panel=l.properties{drawProperties(panel)}
+    }
+    func drawSpinner(_ cell:CGRect,_ value:Int) {
+        let s=spinner(cell)
+        uiBorder.setFill();s.field.fill()
+        NSColor.white.setFill();CGRect(x:s.field.minX+1,y:s.field.minY+1,width:s.up.minX-s.field.minX-1,height:s.field.height-2).fill()
+        for (arrow,direction) in [(s.up,CGFloat(-1)),(s.down,CGFloat(1))] {
+            (arrow.contains(pointer) ? uiHover:rgb(0xf2f4f1)).setFill();arrow.fill()
+            let glyph=NSBezierPath()
+            glyph.move(to:CGPoint(x:arrow.midX-4,y:arrow.midY-direction*2));glyph.line(to:CGPoint(x:arrow.midX+4,y:arrow.midY-direction*2))
+            glyph.line(to:CGPoint(x:arrow.midX,y:arrow.midY+direction*3));glyph.close();uiInk.setFill();glyph.fill()
+        }
+        uiBorder.setFill();CGRect(x:s.up.minX-1,y:s.up.minY,width:1,height:s.field.height-2).fill()
+        CGRect(x:s.down.minX,y:s.down.minY,width:s.down.width,height:1).fill()
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiInk]
+        let text=String(value) as NSString,size=text.size(withAttributes:attrs)
+        text.draw(at:CGPoint(x:s.field.minX+(s.up.minX-s.field.minX-size.width)/2,y:s.field.midY-size.height/2),withAttributes:attrs)
+    }
+    func drawNumberColorCells(_ cell:CGRect) {
+        let cells=numberColorCells(cell)
+        var fill=numberFill,label=labelInk as? String
+        if let i=selected,objects.indices.contains(i),str(objects[i],"type")=="number" {
+            fill=str(objects[i],"color",numberFill);label=objects[i]["labelColor"] as? String
+        }
+        for (bounds,target,swatch) in [(cells.label,"numberLabel",numberInk(label,fill)),(cells.fill,"numberBackground",fill)] {
+            let isSelected=colorTarget==target
+            (isSelected ? uiSelected : (bounds.contains(pointer) ? uiHover:uiPaper)).setFill();bounds.fill()
+            let box=CGRect(x:bounds.midX-7,y:bounds.midY-7,width:14,height:14)
+            uiInk.setFill();box.fill();color(swatch).setFill();box.insetBy(dx:1,dy:1).fill()
+            if isSelected{uiInk.setFill();CGRect(x:bounds.midX-5,y:bounds.midY+12,width:10,height:2).fill()}
+            if target=="numberLabel" {
+                color(numberInk(nil,swatch)).setStroke()
+                let a=NSBezierPath();a.lineWidth=1
+                a.move(to:CGPoint(x:bounds.midX-4,y:bounds.midY+4));a.line(to:CGPoint(x:bounds.midX,y:bounds.midY-4))
+                a.line(to:CGPoint(x:bounds.midX+4,y:bounds.midY+5));a.move(to:CGPoint(x:bounds.midX-2,y:bounds.midY+1))
+                a.line(to:CGPoint(x:bounds.midX+3,y:bounds.midY+1));a.stroke()
+            }
+        }
+    }
+    func drawProperties(_ panel:CGRect) {
+        rgb(0xf5f5f5).setFill();panel.fill()
+        let (first,second)=propertyCells(panel)
+        rgb(0x767676).setFill();first.fill()
+        (colorTarget=="outline" ? uiSelected : (first.contains(pointer) ? uiHover:NSColor.white)).setFill();first.insetBy(dx:1,dy:1).fill()
+        let swatch=CGRect(x:first.maxX-23,y:first.minY+8,width:18,height:first.height-16)
+        rgb(0x767676).setFill();swatch.fill();color(outlineInk).setFill();swatch.insetBy(dx:1,dy:1).fill()
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiInk]
+        (t("外框色","Outline") as NSString).draw(at:CGPoint(x:first.minX+6,y:first.minY+8),withAttributes:attrs)
+        (t("外框粗細","Outline width") as NSString).draw(at:CGPoint(x:second.minX+5,y:second.minY+8),withAttributes:attrs)
+        drawSpinner(outlineSpinner(second),Int(outline))
+    }
+    func drawPalette(_ l:Layout) {
+        let palette=paletteRect(l)
+        uiPaper.setFill();rgb(0xb8b8b8).setStroke()
+        let frame=NSBezierPath(roundedRect:palette.insetBy(dx:0.5,dy:0.5),xRadius:4,yRadius:4);frame.fill();frame.stroke()
+        for (index,value) in paletteColors.enumerated() {
+            let swatch=CGRect(x:palette.minX+7+CGFloat(index%5)*22,y:palette.minY+7+CGFloat(index/5)*22,width:18,height:18)
+            color(value).setFill();swatch.fill();rgb(0xb8b8b8).setStroke();NSBezierPath(rect:swatch).stroke()
+        }
+        if colorTarget=="numberLabel" {
+            (t("自動","Automatic") as NSString).draw(at:CGPoint(x:palette.minX+10,y:palette.minY+57),
+                withAttributes:[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiInk])
+        }
+    }
+    func hintText(_ button:String)->String {
+        switch button {
+        case "capture":return t("確認擷取","Capture")
+        case "long":return t("長擷圖","Scrolling capture")
+        case "cancel":return t("取消","Cancel")
+        case "pin":return t("擷取並釘選到螢幕","Capture and pin to screen")
+        case "rectangle":return t("矩形","Rectangle")
+        case "ellipse":return t("橢圓","Ellipse")
+        case "line":return t("直線","Line")
+        case "pen":return t("畫筆","Freehand")
+        case "arrow":return t("箭頭","Arrow")
+        case "text":return t("文字 · 點兩下物件可重編","Text · Double-click an object to edit")
+        case "number":return t("編號 · 點兩下物件可重編","Number · Double-click an object to edit")
+        case "rounded-number":return t("圓角矩形編號 · 點兩下物件可重編","Rounded rectangle number · Double-click an object to edit")
+        case "mosaic":return t("馬賽克","Mosaic")
+        case "eraser":return t("橡皮擦","Eraser")
+        case "color":return numberToolActive ? t("選擇編號背景色","Choose number background") : t("選擇顏色","Choose color")
+        case "numberLabel":return labelInk==nil ? t("編號文字色（自動）","Number text color (automatic)") : t("編號文字色","Number text color")
+        case "thinner":return t("縮小筆寬或字級","Decrease width or size")
+        case "thickness":return t("粗細／大小","Stroke width or size")
+        case "thicker":return t("增加筆寬或字級","Increase width or size")
+        case "style":
+            switch lineStyle {
+            case "dashed":return t("虛線 · 點按切換","Dashed · Click to cycle")
+            case "dotted":return t("點線 · 點按切換","Dotted · Click to cycle")
+            case "dashDot":return t("點劃線 · 點按切換","Dash-dot · Click to cycle")
+            default:return t("實線 · 點按切換","Solid · Click to cycle")
+            }
+        case "undo":return t("復原","Undo")
+        case "redo":return t("重做","Redo")
+        default:return t("刪除選取的標註","Delete selected annotation")
+        }
+    }
+    func drawHint(_ button:String,_ l:Layout) {
+        let text=hintText(button)
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiPaper]
+        let width=(text as NSString).size(withAttributes:attrs).width+16
+        let left=min(max(pointer.x-width/2,l.monitor.minX),max(l.monitor.minX,l.monitor.maxX-width))
+        let toolbar=l.properties ?? l.bounds
+        let top=toolbar.maxY+29<=l.monitor.maxY ? toolbar.maxY+5 : max(l.monitor.minY,l.bounds.minY-29)
+        drawLabel(text,CGPoint(x:left,y:top),height:24)
+    }
+    func drawEditHint() {
+        var anchor:CGRect?,text=""
+        if let edit=numberEdit,objects.indices.contains(edit.index) {
+            anchor=points(objectBounds(objects[edit.index]))
+            text=t("編輯編號：\(edit.digits.isEmpty ? "–":edit.digits)　·　Enter 確認　·　Esc 取消","Number: \(edit.digits.isEmpty ? "–":edit.digits)  ·  Enter: Apply  ·  Esc: Cancel")
+        } else if let field=textField {
+            anchor=field.frame
+            text=textReplace ? t("已全選　·　Delete 清除","All text selected  ·  Delete: Clear")
+                : t("⌘A 全選　·　Enter 確認　·　Esc 取消","⌘A: Select all  ·  Enter: Apply  ·  Esc: Cancel")
+        }
+        guard let a=anchor,let selection=selection else{return}
+        let limit=min(points(selection).maxY,monitor(for:a).maxY)
+        let top=a.maxY+7+24<=limit ? a.maxY+7 : max(0,a.minY-31)
+        drawLabel(text,CGPoint(x:a.minX,y:top),height:24)
+    }
+    func drawMagnifier() {
+        let panelWidth:CGFloat=240,panelHeight:CGFloat=158,columns=11,rows=5,pixel:CGFloat=20,padding:CGFloat=10
+        let p=CGPoint(x:cursor.x/scale,y:cursor.y/scale)
+        let x=p.x+28+panelWidth<=bounds.width ? p.x+28 : max(0,p.x-28-panelWidth)
+        let y=p.y+28+panelHeight<=bounds.height ? p.y+28 : max(0,p.y-28-panelHeight)
+        let panel=CGRect(x:x,y:y,width:panelWidth,height:panelHeight)
+        rgb(0x10231c).setFill();panel.fill()
+        // Sample whole desktop pixels so each enlarged cell is one captured pixel.
+        let px=Int(cursor.x),py=Int(cursor.y)
+        let sx=min(max(px-columns/2,0),max(0,displayed.width-columns)),sy=min(max(py-rows/2,0),max(0,displayed.height-rows))
+        if let crop=displayed.cropping(to:CGRect(x:sx,y:sy,width:columns,height:rows)) {
+            NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current?.imageInterpolation = .none
+            NSImage(cgImage:crop,size:CGSize(width:CGFloat(columns)*pixel,height:CGFloat(rows)*pixel)).draw(
+                in:CGRect(x:x+padding,y:y+padding,width:CGFloat(columns)*pixel,height:CGFloat(rows)*pixel),
+                from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
+            NSGraphicsContext.restoreGraphicsState()
+        }
+        let fx=x+padding+CGFloat(px-sx)*pixel,fy=y+padding+CGFloat(py-sy)*pixel
+        selectionGreen.setStroke()
+        let focus=NSBezierPath(rect:CGRect(x:fx,y:fy,width:pixel+1,height:pixel+1));focus.lineWidth=2
+        focus.move(to:CGPoint(x:fx+pixel/2,y:fy-4));focus.line(to:CGPoint(x:fx+pixel/2,y:fy+pixel+4))
+        focus.move(to:CGPoint(x:fx-4,y:fy+pixel/2));focus.line(to:CGPoint(x:fx+pixel+4,y:fy+pixel/2));focus.stroke()
+        var red=0,green=0,blue=0
+        if let one=displayed.cropping(to:CGRect(x:min(px,displayed.width-1),y:min(py,displayed.height-1),width:1,height:1)),
+           let values=try? pixels(one),values.count>=3 {red=Int(values[0]);green=Int(values[1]);blue=Int(values[2])}
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.monospacedDigitSystemFont(ofSize:13,weight:.regular),.foregroundColor:rgb(0xf4f7f5)]
+        ("X \(Int(desktop.minX)+px)  Y \(Int(desktop.minY)+py)" as NSString).draw(at:CGPoint(x:x+padding,y:y+116),withAttributes:attrs)
+        (String(format:"#%02X%02X%02X  RGB %d, %d, %d",red,green,blue,red,green,blue) as NSString).draw(at:CGPoint(x:x+padding,y:y+136),withAttributes:attrs)
+        selectionGreen.setStroke();NSBezierPath(rect:panel.insetBy(dx:0.5,dy:0.5)).stroke()
+    }
+
+    // MARK: Scrolling capture
+    @objc func toggleLong(_ sender:Any?) {
+        guard let r=selection,let image=displayed.cropping(to:r) else{return}
+        if stitched != nil{stitched=nil;previous=nil}
+        else{stitched=image;previous=image;selected=nil;colorTarget=nil}
+        needsDisplay=true
+    }
     func captureNext() {
         guard let r=selection,let previous=previous,let stitched=stitched else{return}
         let options=[kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String:true] as CFDictionary
@@ -423,40 +919,30 @@ final class SelectorView:NSView {
         let path=NSTemporaryDirectory()+"captureflow-scroll-"+UUID().uuidString+".png"
         defer{try? FileManager.default.removeItem(atPath:path)}
         let origin=CGPoint(x:(desktop.minX+r.midX)/scale,y:(desktop.minY+r.midY)/scale)
-        NSColorPanel.shared.orderOut(nil)
-        toolbar.orderOut(nil);overlay.orderOut(nil)
-        defer{overlay.makeKeyAndOrderFront(nil);toolbar.orderFront(nil);needsDisplay=true}
-        Thread.sleep(forTimeInterval:0.12);CGWarpMouseCursorPosition(origin)
+        overlay.orderOut(nil)
+        defer{overlay.makeKeyAndOrderFront(nil);needsDisplay=true}
+        Thread.sleep(forTimeInterval:0.08);CGWarpMouseCursorPosition(origin)
         guard let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.pixel,wheelCount:1,
             wheel1:-Int32(max(20,r.height/scale*0.45)),wheel2:0,wheel3:0) else{return}
-        wheel.location=origin;wheel.post(tap:.cghidEventTap);Thread.sleep(forTimeInterval:0.55)
+        wheel.location=origin;wheel.post(tap:.cghidEventTap);Thread.sleep(forTimeInterval:0.5)
         do {
             let global=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
             let captured=try systemCapture(global,path)
             let normalized=try context(Int(r.width),Int(r.height));normalized.draw(captured,in:CGRect(origin:.zero,size:r.size))
             guard let current=normalized.makeImage() else{return}
             let shared=try overlap(previous,current)
-            self.stitched=try appendImage(stitched,current,shared);self.previous=current
+            if shared<current.height {self.stitched=try appendImage(stitched,current,shared)}
+            self.previous=current
             // Keep the viewport in sync with the underlying page.
             let ctx=try context(displayed.width,displayed.height)
             ctx.draw(displayed,in:CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
             ctx.draw(current,in:CGRect(x:r.minX,y:CGFloat(displayed.height)-r.maxY,width:r.width,height:r.height))
             if let updated=ctx.makeImage(){displayed=updated}
-            message(shared==current.height ? t("畫面未變更或已到底","No change / end of page") : t("已接合；繼續向下擷取","Stitched; continue scrolling"))
+            notice=nil
         } catch{message(String(describing:error))}
     }
-    @objc func ocr(_ sender:Any?) {
-        guard let r=selection,let image=displayed.cropping(to:r) else{return}
-        do {
-            let text=try recognize(image),alert=NSAlert();alert.messageText=t("文字辨識","Recognized text")
-            let scroll=NSScrollView(frame:CGRect(x:0,y:0,width:500,height:240));scroll.hasVerticalScroller=true
-            let view=NSTextView(frame:scroll.bounds);view.string=text;view.isEditable=false;view.isSelectable=true
-            scroll.documentView=view;alert.accessoryView=scroll
-            alert.addButton(withTitle:t("複製文字","Copy text"));alert.addButton(withTitle:t("關閉","Close"))
-            alert.window.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+2)
-            if alert.runModal() == .alertFirstButtonReturn{NSPasteboard.general.clearContents();NSPasteboard.general.setString(text,forType:.string)}
-        } catch {message(String(describing:error))}
-    }
+
+    // MARK: Results
     func makeResult(_ pin:Bool)throws->J {
         guard let r=selection?.integral,r.width>=2,r.height>=2,
               let crop=displayed.cropping(to:r) else{throw NativeError.message(t("請先框選範圍","Select an area first"))}
@@ -469,34 +955,12 @@ final class SelectorView:NSView {
     }
     func end(_ value:J) {
         if done{return};done=true
-        try? saveJSON(["color":ink,"labelColor":labelInk ?? "#ffffff","labelAutomatic":labelAutomatic,
-            "lineStyle":lineStyle,"strokeWidth":size,"fontSize":fontSize,"numberSize":numberSize,
+        try? saveJSON(["color":ink,"numberColor":numberFill,"labelColor":labelInk ?? "#ffffff","labelAutomatic":labelAutomatic,
+            "outlineColor":outlineInk,"lineStyle":lineStyle,"strokeWidth":size,"fontSize":fontSize,"numberSize":numberSize,
             "number":numberValue,"radius":radius,"outline":outline],str(request,"preferencesPath"))
-        toolbar.orderOut(nil);overlay.orderOut(nil);emit(value);NSApp.stop(nil)
+        overlay?.orderOut(nil);emit(value);NSApp.stop(nil)
     }
-    @objc func doneAction(_ sender:Any?){do{end(try makeResult(false))}catch{message(String(describing:error))}}
-    @objc func pinAction(_ sender:Any?){do{end(try makeResult(true))}catch{message(String(describing:error))}}
+    @objc func doneAction(_ sender:Any?){commitValue();do{end(try makeResult(false))}catch{message(String(describing:error))}}
+    @objc func pinAction(_ sender:Any?){commitValue();do{end(try makeResult(true))}catch{message(String(describing:error))}}
     @objc func cancelAction(_ sender:Any?){end(["cancelled":true])}
-    @objc func copyAction(_ sender:Any?) {
-        do {
-            let result=try makeResult(false),image=NSImage(contentsOfFile:str(request,"previewPath"))!
-            NSPasteboard.general.clearContents();NSPasteboard.general.writeObjects([image]);end(result)
-        } catch{message(String(describing:error))}
-    }
-    @objc func saveAction(_ sender:Any?) {
-        do {
-            let result=try makeResult(false),panel=NSSavePanel()
-            panel.nameFieldStringValue="CaptureFlow.png";panel.allowedContentTypes=[.png,.jpeg]
-            let directory=str(request,"defaultSaveDirectory")
-            if !directory.isEmpty{panel.directoryURL=URL(fileURLWithPath:directory,isDirectory:true)}
-            panel.level=NSWindow.Level(rawValue:NSWindow.Level.screenSaver.rawValue+2)
-            if panel.runModal() == .OK,let url=panel.url {
-                let image=try cgImage(str(request,"previewPath"))
-                let type=url.pathExtension.lowercased()=="jpg" || url.pathExtension.lowercased()=="jpeg" ? UTType.jpeg:UTType.png
-                guard let dest=CGImageDestinationCreateWithURL(url as CFURL,type.identifier as CFString,1,nil) else{throw NativeError.message("無法建立圖片。")}
-                CGImageDestinationAddImage(dest,image,nil);guard CGImageDestinationFinalize(dest) else{throw NativeError.message("儲存失敗。")}
-                end(result)
-            }
-        } catch{message(String(describing:error))}
-    }
 }
