@@ -127,6 +127,18 @@ func renderingTests()throws->J {
         if let changed=tweak.makeImage() {
             try check((try? overlap(first,changed))==changed.height,"a small change without scrolling is not stitched as a shift")
         }
+        // Detailed content scrolled by an odd number of rows must align exactly.
+        let page=try context(320,600)
+        var seed:UInt64=7
+        for y in stride(from:0,to:600,by:3) {for x in stride(from:0,to:320,by:3) {
+            seed=seed&*6364136223846793005&+1442695040888963407
+            page.setFillColor(CGColor(red:CGFloat(seed>>56)/255,green:CGFloat((seed>>48)&255)/255,blue:CGFloat((seed>>40)&255)/255,alpha:1))
+            page.fill(CGRect(x:x,y:y,width:3,height:3))
+        }}
+        if let full=page.makeImage(),let top=full.cropping(to:CGRect(x:0,y:0,width:320,height:240)),
+           let lower=full.cropping(to:CGRect(x:0,y:137,width:320,height:240)) {
+            try check((try? overlap(top,lower))==240-137,"detailed content aligns at the exact scrolled row")
+        }
     } else {try check(false,"scrolling capture starts")}
     canvas.toggleLong(nil)
     canvas.toggleLong(nil);try check(canvas.toolbarButtons.count==4,"scrolling capture keeps only the capture buttons")

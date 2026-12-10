@@ -164,17 +164,28 @@ func overlap(_ previous:CGImage,_ next:CGImage) throws -> Int {
     // Score the unscrolled position too, so a page that barely changed (a
     // clock, a hover, a caret) is not matched to a false shift on mostly white
     // pages, which duplicated content in the stitched image.
-    var bestScore=Double.greatestFiniteMagnitude,best=0
-    for rows in [h]+Array(stride(from:max(1,h/10),to:max(2,h*9/10),by:4)) {
+    func score(_ rows:Int)->Double {
         var difference=0.0,samples=0
-        for y in stride(from:0,to:rows,by:8) {
+        for y in stride(from:0,to:rows,by:max(1,min(8,rows/24))) {
             for x in stride(from:w/10,to:max(w/10+1,w*9/10),by:12) {
                 let i=((h-rows+y)*w+x)*4,j=(y*w+x)*4
                 for k in 0..<3 {difference+=Double(abs(Int(a[i+k])-Int(c[j+k])));samples+=1}
             }
         }
-        let score=difference/Double(max(1,samples))
-        if score<bestScore-(rows==h ? 0:0.5) {bestScore=score;best=rows}
+        return difference/Double(max(1,samples))
+    }
+    var bestScore=score(h),best=h
+    // Coarse pass every 4 rows, then refine to the exact row: detailed images
+    // only line up at the exact shift, so a 2-row miss used to fail alignment.
+    for rows in stride(from:max(1,h/20),to:h,by:4) {
+        let value=score(rows)
+        if value<bestScore-0.5 {bestScore=value;best=rows}
+    }
+    if best<h {
+        for rows in max(1,best-4)...min(h-1,best+4) {
+            let value=score(rows)
+            if value<bestScore {bestScore=value;best=rows}
+        }
     }
     // Never silently append unmatched content: protect against animation,
     // fixed headers and scrolling the wrong window.
