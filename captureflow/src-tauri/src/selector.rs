@@ -272,50 +272,77 @@ fn frame_difference(first: &[u8], second: &[u8]) -> f64 {
     total as f64 / count.max(1) as f64
 }
 
-/// Returns how many rows of `current` repeat the bottom of `previous`, or
-/// `None` when the frames cannot be aligned reliably. `height` means the page
-/// did not move. The unscrolled position is scored as well, so a small change
-/// on a mostly white page is not stitched as a false shift, and the best coarse
-/// match is refined row by row because detailed images only line up exactly.
-fn best_vertical_overlap(
-    previous: &[u8],
+/// Finds where the live `current` viewport sits inside the stitched image, in
+/// rows from its top, or `None` when it cannot be matched reliably. The search
+/// covers both directions around `last`, the previous viewport position, so
+/// scrolling back up and down again re-locates the page instead of appending
+/// duplicates; only rows below the end of the stitched image are new. The
+/// unmoved position is preferred on ties so small changes on mostly white pages
+/// are not taken as a scroll. Every row is tried because detailed images only
+/// line up at the exact offset.
+fn locate_frame(
+    stitched: &[u8],
     current: &[u8],
     width: usize,
     height: usize,
+    last: usize,
 ) -> Option<usize> {
     let row = width * 4;
-    let score = |overlap: usize| {
-        let previous_start = height - overlap;
+    if height < 2 || width < 2 || row == 0 {
+        return None;
+    }
+    let total = stitched.len() / row;
+    // Tiny overlaps match noise, so a frame must share at least a tenth.
+    let min_overlap = (height / 10).max(1);
+    if total < min_overlap {
+        return None;
+    }
+    let columns = (width / 40).max(4);
+    let score = |offset: usize, step: usize| {
+        let rows = height.min(total - offset);
         let mut difference = 0u64;
         let mut samples = 0u64;
-        for y in (0..overlap).step_by((overlap / 24).clamp(1, 8)) {
-            for x in (width / 10..(width * 9 / 10).max(width / 10 + 1)).step_by(12) {
-                let a = (previous_start + y) * row + x * 4;
+        for y in (0..rows).step_by(step) {
+            for x in (width / 10..(width * 9 / 10).max(width / 10 + 1)).step_by(columns) {
+                let a = (offset + y) * row + x * 4;
                 let b = y * row + x * 4;
-                difference += previous[a].abs_diff(current[b]) as u64;
-                difference += previous[a + 1].abs_diff(current[b + 1]) as u64;
-                difference += previous[a + 2].abs_diff(current[b + 2]) as u64;
+                difference += stitched[a].abs_diff(current[b]) as u64;
+                difference += stitched[a + 1].abs_diff(current[b + 1]) as u64;
+                difference += stitched[a + 2].abs_diff(current[b + 2]) as u64;
                 samples += 3;
             }
         }
         difference as f64 / samples.max(1) as f64
     };
-    if height < 2 || width < 2 {
-        return None;
-    }
-    let mut best = (score(height), height);
-    for overlap in ((height / 20).max(1)..height).step_by(4) {
-        let value = score(overlap);
-        if value < best.0 - 0.5 {
-            best = (value, overlap);
-        }
-    }
-    for overlap in best.1.saturating_sub(4).max(1)..=(best.1 + 4).min(height - 1) {
-        let value = score(overlap);
+    let highest = total - min_overlap;
+    let last = last.min(highest);
+    let reach = height - min_overlap;
+    let low = last.saturating_sub(reach);
+    let high = (last + reach).min(highest);
+    // Coarse pass over every offset with about 200 sampled rows, then a dense
+    // pass over every row near the winner, which settles one-row differences.
+    let coarse = (height / 200).max(1);
+    let mut best = (f64::MAX, last);
+    for offset in low..=high {
+        let value = score(offset, coarse);
         if value < best.0 {
-            best = (value, overlap);
+            best = (value, offset);
         }
     }
+    let span = coarse * 2 + 2;
+    let mut fine = (f64::MAX, best.1);
+    for offset in best.1.saturating_sub(span).max(low)..=(best.1 + span).min(high) {
+        let value = score(offset, 1);
+        if value < fine.0 {
+            fine = (value, offset);
+        }
+    }
+    let unmoved = score(last, 1);
+    let best = if fine.0 > unmoved - 0.5 {
+        (unmoved, last)
+    } else {
+        fine
+    };
     (best.0 <= 22.0).then_some(best.1)
 }
 
@@ -1390,9 +1417,9 @@ fn path_string(path: PathBuf) -> String {
 #[cfg(windows)]
 mod platform {
     use super::{
-        apply_native_annotations, best_vertical_overlap, crop_rgba, curved_arrow_points,
-        frame_difference, number_ink, push_rounded_rectangle, tapered_arrow_points, LineStyle,
-        LongCaptureResult, NativeAnnotation, NumberShape, SelectedArea,
+        apply_native_annotations, crop_rgba, curved_arrow_points, frame_difference, locate_frame,
+        number_ink, push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
+        NativeAnnotation, NumberShape, SelectedArea,
     };
     use crate::capture::RectInfo;
     use std::{
@@ -1453,6 +1480,7 @@ mod platform {
             width: selection.width as usize,
             viewport_height: selection.height as usize,
             misaligned: false,
+            offset: 0,
         });
         Ok(())
     }
@@ -1479,22 +1507,24 @@ mod platform {
         if frame_difference(&long.previous_bgra, &current) < 1.2 {
             return Ok(());
         }
-        let Some(overlap) = best_vertical_overlap(
-            &long.previous_bgra,
+        let Some(offset) = locate_frame(
+            &long.stitched_bgra,
             &current,
             long.width,
             long.viewport_height,
+            long.offset,
         ) else {
             long.misaligned = true;
             return Ok(());
         };
         long.misaligned = false;
-        if overlap >= long.viewport_height {
-            return Ok(());
-        }
         let row = long.width * 4;
-        long.stitched_bgra
-            .extend_from_slice(&current[overlap * row..]);
+        let total = long.stitched_bgra.len() / row;
+        if offset + long.viewport_height > total {
+            long.stitched_bgra
+                .extend_from_slice(&current[(total - offset) * row..]);
+        }
+        long.offset = offset;
         long.previous_bgra = current;
         Ok(())
     }
@@ -1658,6 +1688,7 @@ mod platform {
         width: usize,
         viewport_height: usize,
         misaligned: bool,
+        offset: usize,
     }
 
     #[derive(Clone, Copy)]
