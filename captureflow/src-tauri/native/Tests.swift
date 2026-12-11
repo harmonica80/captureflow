@@ -138,6 +138,16 @@ func renderingTests()throws->J {
         if let full=page.makeImage(),let top=full.cropping(to:CGRect(x:0,y:0,width:320,height:240)),
            let lower=full.cropping(to:CGRect(x:0,y:137,width:320,height:240)) {
             try check((try? overlap(top,lower))==240-137,"detailed content aligns at the exact scrolled row")
+            // Scrolling back up and down again re-locates the page without duplicates.
+            var stitched=top,last=0
+            for y in [100,200,120,40,0,160,300,260,360] {
+                guard let frame=full.cropping(to:CGRect(x:0,y:y,width:320,height:240)),
+                      let offset=try locate(stitched,frame,last) else {try check(false,"frame at \(y) is located");continue}
+                try check(offset==y,"frame at \(y) is located at \(offset)")
+                if offset+240>stitched.height {stitched=try appendImage(stitched,frame,stitched.height-offset)}
+                last=offset
+            }
+            try check(stitched.height==600,"up and down scrolling stitches each row once")
         }
     } else {try check(false,"scrolling capture starts")}
     canvas.toggleLong(nil)

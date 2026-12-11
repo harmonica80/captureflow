@@ -97,7 +97,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var startingRect:CGRect?,startingObject:J?,dragging=false,dragMode="",handle=""
     var draft:J?,done=false
     var lastScrollTime:TimeInterval=0,wheelAccumulator:CGFloat=0
-    var stitched:CGImage?,previous:CGImage?
+    var stitched:CGImage?,previous:CGImage?,longOffset=0
     var scrollMonitors:[Any]=[],passTimer:Timer?,capturePending=false,lastWheel:TimeInterval=0
     var windows=[CGRect](),hoverWindow:CGRect?
     var colorTarget:String?
@@ -932,7 +932,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         guard let s=selection else{return}
         let r=s.integral.intersection(CGRect(x:0,y:0,width:displayed.width,height:displayed.height))
         guard r.width>=2,r.height>=2,let crop=displayed.cropping(to:r),let image=try? sized(crop,r.size) else{return}
-        selection=r;stitched=image;previous=image;selected=nil;colorTarget=nil;notice=nil
+        selection=r;stitched=image;previous=image;longOffset=0;selected=nil;colorTarget=nil;notice=nil
         startLong()
         needsDisplay=true
     }
@@ -985,10 +985,11 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             let global=r.offsetBy(dx:desktop.minX,dy:desktop.minY).applying(CGAffineTransform(scaleX:1/scale,y:1/scale))
             let captured=try systemCapture(global,path)
             let current=try sized(captured,CGSize(width:previous.width,height:previous.height))
-            let shared=try overlap(previous,current)
-            if shared>=current.height {return}
-            self.stitched=try appendImage(stitched,current,shared)
-            self.previous=current
+            guard let offset=try locate(stitched,current,longOffset) else {
+                message(t("對不齊畫面：請往回捲一點再慢慢往下捲","Could not align: scroll back a little, then scroll down slowly"));return
+            }
+            if offset+current.height>stitched.height {self.stitched=try appendImage(stitched,current,stitched.height-offset)}
+            longOffset=offset;self.previous=current
             notice=nil
         } catch {
             message(t("對不齊畫面：請慢一點滾動，或往回捲一點再繼續","Could not align: scroll more slowly, or scroll back a little and continue"))

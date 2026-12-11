@@ -192,6 +192,45 @@ func overlap(_ previous:CGImage,_ next:CGImage) throws -> Int {
     guard bestScore<=22 else {throw NativeError.message("無法可靠對齊畫面，請縮小捲動距離或避開固定標頭。")}
     return best
 }
+/// Finds where the live viewport sits inside the stitched image, in rows from
+/// its top, or nil when it cannot be matched reliably. Searching both ways
+/// around `last` lets the user scroll back up and down again without stitching
+/// duplicates; only rows below the end of the stitched image are new. Mirrors
+/// locate_frame in the Windows selector.
+func locate(_ stitched:CGImage,_ current:CGImage,_ last:Int) throws -> Int? {
+    guard stitched.width==current.width else {throw NativeError.message("顯示器配置已變更，請重新開始長截圖。")}
+    let w=current.width,h=current.height,total=stitched.height
+    guard w>=2,h>=2 else{return nil}
+    // Tiny overlaps match noise, so a frame must share at least a tenth.
+    let minOverlap=max(1,h/10)
+    guard total>=minOverlap else{return nil}
+    let highest=total-minOverlap,last=min(max(0,last),highest),reach=h-minOverlap
+    let low=max(0,last-reach),high=min(last+reach,highest),bottom=min(total,high+h)
+    guard let window=stitched.cropping(to:CGRect(x:0,y:low,width:w,height:bottom-low)) else{return nil}
+    let a=try pixels(window),c=try pixels(current),columns=max(4,w/40)
+    func score(_ offset:Int,_ step:Int)->Double {
+        let rows=min(h,total-offset)
+        var difference=0,samples=0
+        for y in stride(from:0,to:rows,by:step) {
+            for x in stride(from:w/10,to:max(w/10+1,w*9/10),by:columns) {
+                let i=((offset-low+y)*w+x)*4,j=(y*w+x)*4
+                difference+=abs(Int(a[i])-Int(c[j]))+abs(Int(a[i+1])-Int(c[j+1]))+abs(Int(a[i+2])-Int(c[j+2]));samples+=3
+            }
+        }
+        return Double(difference)/Double(max(1,samples))
+    }
+    // Coarse pass over every offset with about 200 sampled rows, then a dense
+    // pass near the winner, which settles one-row differences.
+    let coarse=max(1,h/200)
+    var best=(Double.greatestFiniteMagnitude,last)
+    for offset in low...high {let v=score(offset,coarse);if v<best.0{best=(v,offset)}}
+    let span=coarse*2+2
+    var fine=(Double.greatestFiniteMagnitude,best.1)
+    for offset in max(low,best.1-span)...min(high,best.1+span) {let v=score(offset,1);if v<fine.0{fine=(v,offset)}}
+    let unmoved=score(last,1)
+    let chosen=fine.0>unmoved-0.5 ? (unmoved,last) : fine
+    return chosen.0<=22 ? chosen.1 : nil
+}
 func appendImage(_ stitched:CGImage,_ current:CGImage,_ shared:Int)throws->CGImage {
     if shared==current.height {return stitched}
     let extra=current.height-shared
