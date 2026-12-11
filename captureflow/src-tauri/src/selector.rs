@@ -272,15 +272,24 @@ fn frame_difference(first: &[u8], second: &[u8]) -> f64 {
     total as f64 / count.max(1) as f64
 }
 
-fn best_vertical_overlap(previous: &[u8], current: &[u8], width: usize, height: usize) -> usize {
+/// Returns how many rows of `current` repeat the bottom of `previous`, or
+/// `None` when the frames cannot be aligned reliably. `height` means the page
+/// did not move. The unscrolled position is scored as well, so a small change
+/// on a mostly white page is not stitched as a false shift, and the best coarse
+/// match is refined row by row because detailed images only line up exactly.
+fn best_vertical_overlap(
+    previous: &[u8],
+    current: &[u8],
+    width: usize,
+    height: usize,
+) -> Option<usize> {
     let row = width * 4;
-    let mut best = (f64::MAX, 0usize);
-    for overlap in (height / 10..height * 9 / 10).step_by(4) {
+    let score = |overlap: usize| {
         let previous_start = height - overlap;
         let mut difference = 0u64;
         let mut samples = 0u64;
-        for y in (0..overlap).step_by(8) {
-            for x in (width / 10..width * 9 / 10).step_by(12) {
+        for y in (0..overlap).step_by((overlap / 24).clamp(1, 8)) {
+            for x in (width / 10..(width * 9 / 10).max(width / 10 + 1)).step_by(12) {
                 let a = (previous_start + y) * row + x * 4;
                 let b = y * row + x * 4;
                 difference += previous[a].abs_diff(current[b]) as u64;
@@ -289,16 +298,25 @@ fn best_vertical_overlap(previous: &[u8], current: &[u8], width: usize, height: 
                 samples += 3;
             }
         }
-        let score = difference as f64 / samples.max(1) as f64;
-        if score < best.0 {
-            best = (score, overlap);
+        difference as f64 / samples.max(1) as f64
+    };
+    if height < 2 || width < 2 {
+        return None;
+    }
+    let mut best = (score(height), height);
+    for overlap in ((height / 20).max(1)..height).step_by(4) {
+        let value = score(overlap);
+        if value < best.0 - 0.5 {
+            best = (value, overlap);
         }
     }
-    if best.0 <= 22.0 {
-        best.1
-    } else {
-        0
+    for overlap in best.1.saturating_sub(4).max(1)..=(best.1 + 4).min(height - 1) {
+        let value = score(overlap);
+        if value < best.0 {
+            best = (value, overlap);
+        }
     }
+    (best.0 <= 22.0).then_some(best.1)
 }
 
 pub fn repeat_last_area(app: AppHandle) -> Result<SelectionSnapshot, String> {
@@ -1377,42 +1395,50 @@ mod platform {
         LongCaptureResult, NativeAnnotation, NumberShape, SelectedArea,
     };
     use crate::capture::RectInfo;
-    use std::{cell::RefCell, collections::HashMap, mem::size_of, sync::mpsc};
+    use std::{
+        cell::{Cell, RefCell},
+        collections::HashMap,
+        mem::size_of,
+        sync::{
+            atomic::{AtomicU64, Ordering},
+            mpsc,
+        },
+    };
     use windows::{
         core::{w, PCWSTR},
         Win32::{
             Foundation::{COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, POINT, RECT, SIZE, WPARAM},
             Graphics::Gdi::{
-                Arc, BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW,
-                CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, Ellipse, EndPaint, FillRect,
-                GetStockObject, GetTextExtentPoint32W, InvalidateRect, LineTo, MoveToEx, Polygon,
-                Rectangle, RoundRect, SelectObject, SetBkMode, SetTextColor, StretchDIBits,
-                TextOutW, ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB,
-                DIB_RGB_COLORS, FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION,
-                FONT_QUALITY, HBITMAP, HDC, HGDIOBJ, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT,
-                PS_SOLID, SRCCOPY, TRANSPARENT,
+                Arc, BeginPaint, BitBlt, CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC,
+                CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush, DeleteDC, DeleteObject,
+                Ellipse, EndPaint, FillRect, GetStockObject, GetTextExtentPoint32W, InvalidateRect,
+                LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectObject, SetBkMode,
+                SetTextColor, SetWindowRgn, StretchDIBits, TextOutW, ANTIALIASED_QUALITY,
+                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, FONT_CHARSET,
+                FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HDC, HGDIOBJ,
+                NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF, SRCCOPY,
+                TRANSPARENT,
             },
             System::LibraryLoader::GetModuleHandleW,
             UI::{
                 HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2},
                 Input::KeyboardAndMouse::{
-                    GetKeyState, GetMouseMovePointsEx, ReleaseCapture, SendInput, SetCapture,
-                    SetFocus, GMMP_USE_DISPLAY_POINTS, INPUT, INPUT_0, INPUT_MOUSE,
-                    MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSEMOVEPOINT, VK_BACK, VK_CONTROL, VK_DOWN,
+                    GetKeyState, GetMouseMovePointsEx, ReleaseCapture, SetCapture, SetFocus,
+                    GMMP_USE_DISPLAY_POINTS, MOUSEMOVEPOINT, VK_BACK, VK_CONTROL, VK_DOWN,
                     VK_ESCAPE, VK_LEFT, VK_RETURN, VK_RIGHT, VK_SHIFT, VK_UP,
                 },
                 WindowsAndMessaging::{
-                    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW,
-                    GetMessageTime, GetMessageW, GetWindow, GetWindowRect, IsIconic,
-                    IsWindowVisible, KillTimer, LoadCursorW, PostMessageW, PostQuitMessage,
-                    RegisterClassW, SetCursor, SetCursorPos, SetForegroundWindow, SetTimer,
-                    ShowWindow, TranslateMessage, CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GW_CHILD,
-                    GW_HWNDFIRST, GW_HWNDNEXT, IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL,
-                    IDC_SIZENESW, IDC_SIZENS, IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_HIDE, SW_SHOW,
-                    WINDOW_EX_STYLE, WM_CHAR, WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN,
-                    WM_LBUTTONDBLCLK, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL,
-                    WM_PAINT, WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST,
-                    WS_POPUP,
+                    CallNextHookEx, CreateWindowExW, DefWindowProcW, DestroyWindow,
+                    DispatchMessageW, GetMessageTime, GetMessageW, GetWindow, GetWindowRect,
+                    IsIconic, IsWindowVisible, KillTimer, LoadCursorW, PostMessageW,
+                    PostQuitMessage, RegisterClassW, SetCursor, SetForegroundWindow, SetTimer,
+                    SetWindowsHookExW, ShowWindow, TranslateMessage, UnhookWindowsHookEx,
+                    CS_DBLCLKS, CS_HREDRAW, CS_VREDRAW, GW_CHILD, GW_HWNDFIRST, GW_HWNDNEXT, HHOOK,
+                    IDC_ARROW, IDC_CROSS, IDC_IBEAM, IDC_SIZEALL, IDC_SIZENESW, IDC_SIZENS,
+                    IDC_SIZENWSE, IDC_SIZEWE, MSG, SW_SHOW, WH_MOUSE_LL, WINDOW_EX_STYLE, WM_CHAR,
+                    WM_CLOSE, WM_DESTROY, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDBLCLK,
+                    WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT,
+                    WM_SETCURSOR, WM_TIMER, WNDCLASSW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_POPUP,
                 },
             },
         },
@@ -1426,96 +1452,137 @@ mod platform {
             stitched_bgra: first,
             width: selection.width as usize,
             viewport_height: selection.height as usize,
+            misaligned: false,
         });
         Ok(())
     }
 
-    unsafe fn capture_long_segment(
-        state: &mut SelectorState,
-        hwnd: HWND,
-        delta: i32,
-    ) -> Result<(), String> {
+    /// Captures the live page inside the selection and stitches it. During long
+    /// capture the selection is cut out of the selector window, so the user
+    /// scrolls the real page and the screen there shows the page itself; no
+    /// synthetic wheel, cursor move or hide/show flicker is needed.
+    fn capture_long_segment(state: &mut SelectorState) -> Result<(), String> {
         let selection = state.selection.ok_or("長擷圖範圍已遺失")?;
-        let screen_x = state.origin_x + selection.x + selection.width / 2;
-        let screen_y = state.origin_y + selection.y + selection.height / 2;
-        let result = (|| {
-            // The selector is a topmost full-desktop window. Hide it while the
-            // synthetic wheel event is delivered so the underlying app can
-            // receive the input normally. The caller restores the window below
-            // even when scrolling or capturing fails.
-            ShowWindow(hwnd, SW_HIDE);
-            std::thread::sleep(std::time::Duration::from_millis(80));
-            SetCursorPos(screen_x, screen_y)
-                .map_err(|error| format!("無法定位長擷圖游標：{error}"))?;
-            let input = INPUT {
-                r#type: INPUT_MOUSE,
-                Anonymous: INPUT_0 {
-                    mi: MOUSEINPUT {
-                        dx: 0,
-                        dy: 0,
-                        mouseData: delta as u32,
-                        dwFlags: MOUSEEVENTF_WHEEL,
-                        time: 0,
-                        dwExtraInfo: 0,
-                    },
-                },
-            };
-            if SendInput(&[input], size_of::<INPUT>() as i32) != 1 {
-                return Err("無法送出長擷圖捲動事件".into());
-            }
-            std::thread::sleep(std::time::Duration::from_millis(500));
-            crate::capture::capture_frame()
-        })();
-        ShowWindow(hwnd, SW_SHOW);
-        let _ = SetForegroundWindow(hwnd);
-        let _ = SetFocus(Some(hwnd));
-        let frame = result?;
-        let local = RectInfo {
-            x: state.origin_x + selection.x - frame.virtual_desktop.x,
-            y: state.origin_y + selection.y - frame.virtual_desktop.y,
+        let mut current = crate::capture::capture_area(RectInfo {
+            x: state.origin_x + selection.x,
+            y: state.origin_y + selection.y,
             width: selection.width,
             height: selection.height,
-        };
-        let mut current = crop_rgba(
-            &frame.rgba,
-            frame.virtual_desktop.width,
-            frame.virtual_desktop.height,
-            local,
-        )?;
+        })?;
         for pixel in current.chunks_exact_mut(4) {
             pixel.swap(0, 2);
         }
-        {
-            let long = state.long_capture.as_mut().ok_or("長擷圖尚未啟動")?;
-            if frame_difference(&long.previous_bgra, &current) < 1.2 {
-                return Ok(());
-            }
-            let overlap = best_vertical_overlap(
-                &long.previous_bgra,
-                &current,
-                long.width,
-                long.viewport_height,
-            );
-            let row = long.width * 4;
-            long.stitched_bgra
-                .extend_from_slice(&current[overlap * row..]);
-            long.previous_bgra.clone_from(&current);
+        let long = state.long_capture.as_mut().ok_or("長擷圖尚未啟動")?;
+        if current.len() != long.previous_bgra.len() {
+            return Err("長擷圖範圍大小已變更".into());
         }
-
-        // Keep the selected viewport synchronized with the page that just
-        // scrolled. The stitched preview continues to accumulate separately,
-        // while the main selection shows the current underlying content.
-        let source_stride = selection.width as usize * 4;
-        for row_index in 0..selection.height as usize {
-            let source_start = row_index * source_stride;
-            let destination_start = ((selection.y as usize + row_index) * state.width as usize
-                + selection.x as usize)
-                * 4;
-            state.bgra[destination_start..destination_start + source_stride]
-                .copy_from_slice(&current[source_start..source_start + source_stride]);
+        if frame_difference(&long.previous_bgra, &current) < 1.2 {
+            return Ok(());
         }
-        state.composite_rect = None;
+        let Some(overlap) = best_vertical_overlap(
+            &long.previous_bgra,
+            &current,
+            long.width,
+            long.viewport_height,
+        ) else {
+            long.misaligned = true;
+            return Ok(());
+        };
+        long.misaligned = false;
+        if overlap >= long.viewport_height {
+            return Ok(());
+        }
+        let row = long.width * 4;
+        long.stitched_bgra
+            .extend_from_slice(&current[overlap * row..]);
+        long.previous_bgra = current;
         Ok(())
+    }
+
+    const LONG_TIMER: usize = 2;
+    static LONG_WHEEL_AT: AtomicU64 = AtomicU64::new(0);
+    thread_local! {
+        static LONG_HOOK: Cell<Option<HHOOK>> = const { Cell::new(None) };
+        static LONG_HOLE: Cell<Option<(i32, i32, i32, i32)>> = const { Cell::new(None) };
+        static LONG_HANDLED: Cell<u64> = const { Cell::new(0) };
+        static LONG_CAPTURED: Cell<u64> = const { Cell::new(0) };
+    }
+
+    fn uptime_ms() -> u64 {
+        static START: std::sync::OnceLock<std::time::Instant> = std::sync::OnceLock::new();
+        START
+            .get_or_init(std::time::Instant::now)
+            .elapsed()
+            .as_millis() as u64
+            + 1
+    }
+
+    unsafe extern "system" fn long_mouse_hook(
+        code: i32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if code >= 0 && wparam.0 as u32 == WM_MOUSEWHEEL {
+            LONG_WHEEL_AT.store(uptime_ms(), Ordering::Relaxed);
+        }
+        CallNextHookEx(None, code, wparam, lparam)
+    }
+
+    /// Keeps the window cut-out and the wheel hook in step with long-capture
+    /// mode, and captures a frame shortly after each burst of scrolling.
+    unsafe fn long_tick(hwnd: HWND, state: &mut SelectorState) -> bool {
+        let hole = state
+            .selection
+            .filter(|_| state.long_capture.is_some())
+            .map(|rect| (rect.x, rect.y, rect.width, rect.height));
+        if LONG_HOLE.get() != hole {
+            LONG_HOLE.set(hole);
+            if let Some((x, y, width, height)) = hole {
+                let region = CreateRectRgn(0, 0, state.width, state.height);
+                let cut = CreateRectRgn(x, y, x + width, y + height);
+                CombineRgn(Some(region), Some(region), Some(cut), RGN_DIFF);
+                let _ = DeleteObject(cut.into());
+                // The system owns the region after this call.
+                SetWindowRgn(hwnd, Some(region), true);
+                if LONG_HOOK.get().is_none() {
+                    LONG_HOOK
+                        .set(SetWindowsHookExW(WH_MOUSE_LL, Some(long_mouse_hook), None, 0).ok());
+                }
+                let now = uptime_ms();
+                LONG_HANDLED.set(LONG_WHEEL_AT.load(Ordering::Relaxed).max(now));
+                LONG_CAPTURED.set(now);
+            } else {
+                stop_long_mode(hwnd);
+            }
+            return true;
+        }
+        if hole.is_none() {
+            return false;
+        }
+        let wheel = LONG_WHEEL_AT.load(Ordering::Relaxed);
+        if wheel <= LONG_HANDLED.get() {
+            return false;
+        }
+        let now = uptime_ms();
+        let settled = now.saturating_sub(wheel) >= 250;
+        // Follow a long scroll every 400 ms so no gap exceeds one viewport.
+        if !settled && now.saturating_sub(LONG_CAPTURED.get()) < 400 {
+            return false;
+        }
+        if settled {
+            LONG_HANDLED.set(wheel);
+        }
+        LONG_CAPTURED.set(now);
+        let _ = capture_long_segment(state);
+        true
+    }
+
+    unsafe fn stop_long_mode(hwnd: HWND) {
+        LONG_HOLE.set(None);
+        SetWindowRgn(hwnd, None, true);
+        if let Some(hook) = LONG_HOOK.take() {
+            let _ = UnhookWindowsHookEx(hook);
+        }
     }
 
     static STATE: std::sync::Mutex<Option<SelectorState>> = std::sync::Mutex::new(None);
@@ -1590,6 +1657,7 @@ mod platform {
         stitched_bgra: Vec<u8>,
         width: usize,
         viewport_height: usize,
+        misaligned: bool,
     }
 
     #[derive(Clone, Copy)]
@@ -2180,6 +2248,7 @@ mod platform {
         SetForegroundWindow(hwnd);
         let _ = SetFocus(Some(hwnd));
         SetTimer(Some(hwnd), 1, 500, None);
+        SetTimer(Some(hwnd), LONG_TIMER, 100, None);
 
         let mut message = MSG::default();
         loop {
@@ -2926,9 +2995,8 @@ mod platform {
                 if let Ok(mut guard) = STATE.lock() {
                     if let Some(state) = guard.as_mut() {
                         if state.long_capture.is_some() {
-                            if delta < 0 {
-                                let _ = capture_long_segment(state, hwnd, delta);
-                            }
+                            // Wheel over the selector itself, outside the cut-out
+                            // frame: the page only scrolls inside the frame.
                         } else if state.number_input.is_some() {
                             // The number being entered is independent of the marker size.
                         } else if let Some(input) = state.text_input.as_mut() {
@@ -3040,7 +3108,11 @@ mod platform {
             WM_TIMER => {
                 if let Ok(mut guard) = STATE.lock() {
                     if let Some(state) = guard.as_mut() {
-                        if state.text_input.is_some() {
+                        if wparam.0 == LONG_TIMER {
+                            if long_tick(hwnd, state) {
+                                InvalidateRect(Some(hwnd), None, false);
+                            }
+                        } else if state.text_input.is_some() {
                             state.caret_visible = !state.caret_visible;
                             InvalidateRect(Some(hwnd), None, false);
                         }
@@ -3055,6 +3127,8 @@ mod platform {
             WM_ERASEBKGND => LRESULT(1),
             WM_DESTROY => {
                 let _ = KillTimer(Some(hwnd), 1);
+                let _ = KillTimer(Some(hwnd), LONG_TIMER);
+                stop_long_mode(hwnd);
                 finish(None);
                 PostQuitMessage(0);
                 LRESULT(0)
@@ -3219,14 +3293,21 @@ mod platform {
                             let pen = CreatePen(PS_SOLID, 3, COLORREF(0x0074_E7AD));
                             let old_pen = SelectObject(dc, pen.into());
                             let old_brush = SelectObject(dc, GetStockObject(NULL_BRUSH));
+                            // During long capture the frame is cut out of the
+                            // window, so draw the border just outside it.
+                            let (outset, corner) = if state.long_capture.is_some() {
+                                (3, 0)
+                            } else {
+                                (0, state.corner_radius * 2)
+                            };
                             RoundRect(
                                 dc,
-                                rect.x,
-                                rect.y,
-                                rect.x + rect.width,
-                                rect.y + rect.height,
-                                state.corner_radius * 2,
-                                state.corner_radius * 2,
+                                rect.x - outset,
+                                rect.y - outset,
+                                rect.x + rect.width + outset,
+                                rect.y + rect.height + outset,
+                                corner,
+                                corner,
                             );
                             SelectObject(dc, old_brush);
                             SelectObject(dc, old_pen);
@@ -3276,7 +3357,12 @@ mod platform {
 
                             let dimensions = if let Some(long) = state.long_capture.as_ref() {
                                 format!(
-                                    "長擷圖：請向下滾動 · {} × {} px",
+                                    "{} · {} × {} px",
+                                    if long.misaligned {
+                                        "對不齊畫面：請往回捲一點再慢慢往下捲"
+                                    } else {
+                                        "長擷圖：滑鼠放在綠框內向下滾動"
+                                    },
                                     long.width,
                                     long.stitched_bgra.len() / (long.width * 4)
                                 )

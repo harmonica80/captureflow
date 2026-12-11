@@ -96,6 +96,11 @@ pub fn capture_virtual_desktop(app: &AppHandle) -> Result<DesktopSnapshot, Strin
     })
 }
 
+/// Captures one screen area in RGBA, in virtual-desktop coordinates.
+pub(crate) fn capture_area(rect: RectInfo) -> Result<Vec<u8>, String> {
+    platform::capture_area(rect)
+}
+
 pub(crate) fn capture_frame() -> Result<DesktopFrame, String> {
     let (virtual_desktop, monitors, rgba) = platform::capture()?;
     Ok(DesktopFrame {
@@ -133,6 +138,13 @@ mod platform {
             },
         },
     };
+
+    pub fn capture_area(rect: RectInfo) -> Result<Vec<u8>, String> {
+        if rect.width <= 0 || rect.height <= 0 {
+            return Err("擷取範圍無效".into());
+        }
+        unsafe { capture_pixels(&rect) }
+    }
 
     pub fn capture() -> Result<(RectInfo, Vec<MonitorInfo>, Vec<u8>), String> {
         unsafe {
@@ -311,6 +323,10 @@ mod platform {
     use super::{MonitorInfo, RectInfo};
 
     pub fn capture() -> Result<(RectInfo, Vec<MonitorInfo>, Vec<u8>), String> {
+        Err("PoC-A 目前只支援 Windows".into())
+    }
+
+    pub fn capture_area(_rect: RectInfo) -> Result<Vec<u8>, String> {
         Err("PoC-A 目前只支援 Windows".into())
     }
 
