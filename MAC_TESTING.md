@@ -1,9 +1,9 @@
-# CaptureFlow 0.5.24-mac.3 介面對齊測試版
+# CaptureFlow 0.5.24 Mac 版
 
 支援 macOS 12 或更新版本；分為 Apple Silicon 與 Intel。
-本版依《CaptureFlow 共用工具列與操作規格》把框選工具列、操作方式與貼圖工具列改成和 Windows 0.5.23 一致，不是正式 Release。
+本版與 Windows 0.5.24 功能一致，包含圖章工具與局部放大鏡（編輯器與擷取工具列皆可使用）。
 使用 tw.harmonica80.captureflow.mactest，沿用 mac.1／mac.2 的設定及圖片資料。
-Windows 仍以原本 0.5.23 程式與原生繪圖為基礎；Mac 版本由平台設定覆寫版本號。
+Windows 與 Mac 共用同一份編輯器；擷取畫面分別以各平台的原生程式繪製。
 
 ## 安裝與權限
 

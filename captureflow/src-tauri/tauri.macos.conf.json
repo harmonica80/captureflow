@@ -1,12 +1,12 @@
 {
   "productName": "CaptureFlow",
-  "version": "0.5.24-mac.3",
+  "version": "0.5.24",
   "identifier": "tw.harmonica80.captureflow.mactest",
   "app": {
     "windows": [
       {
         "label": "main",
-        "title": "CaptureFlow 0.5.24-mac.3",
+        "title": "CaptureFlow 0.5.24",
         "width": 900,
         "height": 720,
         "minWidth": 880,

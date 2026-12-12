@@ -1,0 +1,51 @@
+name: Publish release
+# Publishes the exact binaries from finished build runs, so the release holds
+# what was built and tested rather than a fresh rebuild.
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag, e.g. v0.5.24"
+        required: true
+      windows_run:
+        description: "Run id of 'Build portable EXE'"
+        required: true
+      mac_run:
+        description: "Run id of 'Build macOS test'"
+        required: true
+      notes:
+        description: "Release notes file in the repository"
+        required: true
+permissions:
+  contents: write
+  actions: read
+jobs:
+  publish:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: CaptureFlow-portable
+          path: dist/windows
+          run-id: ${{ inputs.windows_run }}
+          github-token: ${{ github.token }}
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: CaptureFlow-mac-test-*
+          path: dist/mac
+          merge-multiple: true
+          run-id: ${{ inputs.mac_run }}
+          github-token: ${{ github.token }}
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          ls -l dist/windows dist/mac
+          cd dist
+          sha256sum windows/CaptureFlow-portable.exe mac/*.zip | sed 's#  [a-z]*/#  #' > SHA256SUMS.txt
+          cat SHA256SUMS.txt
+          gh release create "${{ inputs.tag }}" --repo "$GITHUB_REPOSITORY" --target "$GITHUB_SHA" \
+            --title "CaptureFlow ${{ inputs.tag }}" --notes-file "../${{ inputs.notes }}" \
+            windows/CaptureFlow-portable.exe mac/*.zip SHA256SUMS.txt
