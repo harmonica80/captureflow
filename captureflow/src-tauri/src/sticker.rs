@@ -97,14 +97,23 @@ pub fn open(
         locked: false,
         click_through: false,
     };
+    #[cfg(target_os = "macos")]
+    let record = crate::macos::sticker_points(record)?;
     let id = record.id;
-
-    let app = app.clone();
-    std::thread::Builder::new()
-        .name("captureflow-sticker".into())
-        .spawn(move || platform::run(app, record, persistence_path, image))
-        .map_err(|error| format!("無法啟動貼圖視窗：{error}"))?;
-    Ok(id)
+    #[cfg(target_os = "macos")]
+    {
+        platform::start(app.clone(), record, persistence_path, image)?;
+        return Ok(id);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let app = app.clone();
+        std::thread::Builder::new()
+            .name("captureflow-sticker".into())
+            .spawn(move || platform::run(app, record, persistence_path, image))
+            .map_err(|error| format!("無法啟動貼圖視窗：{error}"))?;
+        Ok(id)
+    }
 }
 
 pub fn update(
@@ -1325,7 +1334,11 @@ mod platform {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+#[path = "sticker_macos.rs"]
+mod platform;
+
+#[cfg(not(any(windows, target_os = "macos")))]
 mod platform {
     use super::{StickerImage, StickerRecord};
     use std::path::PathBuf;
@@ -1347,4 +1360,9 @@ mod platform {
     ) -> Result<(), String> {
         Err("貼圖目前只支援 Windows。".into())
     }
+}
+
+#[cfg(target_os = "macos")]
+pub fn shutdown_macos() {
+    platform::shutdown();
 }

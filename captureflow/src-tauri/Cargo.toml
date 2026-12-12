@@ -31,9 +31,10 @@ base64 = "0.22"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
 fontdue = "0.9"
 tiny-skia = "0.11"
-windows-numerics = "0.2"
+
 
 [target.'cfg(windows)'.dependencies]
+windows-numerics = "0.2"
 windows = { version = "0.61.3", features = [
   "Foundation_Numerics",
   "Globalization",

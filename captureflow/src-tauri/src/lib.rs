@@ -1,6 +1,12 @@
 mod annotation;
 mod capture;
 mod diagnostics;
+#[cfg(target_os = "macos")]
+mod macos;
+#[cfg(not(target_os = "macos"))]
+mod selector;
+#[cfg(target_os = "macos")]
+#[path = "selector_macos.rs"]
 mod selector;
 mod settings;
 mod sticker;
@@ -166,6 +172,11 @@ fn delete_capture_history_entry(app: tauri::AppHandle, project_path: String) -> 
 }
 #[tauri::command]
 fn reveal_file(image_path: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    std::process::Command::new("/usr/bin/open")
+        .args(["-R", &image_path])
+        .spawn()
+        .map_err(|e| format!("無法開啟 Finder：{e}"))?;
     #[cfg(windows)]
     {
         std::process::Command::new("explorer.exe")
@@ -311,7 +322,7 @@ pub fn run() {
             sticker::restore(app.handle());
             settings::initialize(app.handle())?;
             let shortcut = settings::view(app.handle())?.capture_shortcut;
-            tauri::tray::TrayIconBuilder::new()
+            let tray = tauri::tray::TrayIconBuilder::new()
                 .tooltip(format!("CaptureFlow · {shortcut} 開始擷圖"))
                 .icon(
                     app.default_window_icon()
@@ -327,8 +338,31 @@ pub fn run() {
                     {
                         focus_main_window(tray.app_handle());
                     }
-                })
-                .build(app)?;
+                });
+            #[cfg(target_os = "macos")]
+            let tray = {
+                use tauri::menu::{Menu, MenuItem};
+                let show =
+                    MenuItem::with_id(app, "mac-show", "開啟 CaptureFlow", true, None::<&str>)?;
+                let capture =
+                    MenuItem::with_id(app, "mac-capture", "開始擷圖", true, None::<&str>)?;
+                let quit =
+                    MenuItem::with_id(app, "mac-quit", "結束 CaptureFlow", true, None::<&str>)?;
+                let menu = Menu::with_items(app, &[&show, &capture, &quit])?;
+                tray.menu(&menu)
+                    .on_menu_event(|app, event| match event.id.as_ref() {
+                        "mac-show" => focus_main_window(app),
+                        "mac-capture" => launch_selection(app.clone()),
+                        "mac-quit" => {
+                            focus_main_window(app);
+                            if let Some(window) = app.get_webview_window("main") {
+                                let _ = window.close();
+                            }
+                        }
+                        _ => {}
+                    })
+            };
+            tray.build(app)?;
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -357,6 +391,26 @@ pub fn run() {
             save_edited_image,
             save_composited_image
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running tauri application");
+        .build(tauri::generate_context!())
+        .expect("error while building tauri application")
+        .run(|_app, _event| {
+            #[cfg(target_os = "macos")]
+            match _event {
+                tauri::RunEvent::Exit => macos::shutdown(),
+                tauri::RunEvent::ExitRequested { api, .. } => {
+                    if let Some(window) = _app.get_webview_window("main") {
+                        api.prevent_exit();
+                        focus_main_window(_app);
+                        let _ = window.close();
+                    }
+                }
+                tauri::RunEvent::WindowEvent {
+                    label,
+                    event: tauri::WindowEvent::Destroyed,
+                    ..
+                } if label == "main" => _app.exit(0),
+                tauri::RunEvent::Reopen { .. } => focus_main_window(_app),
+                _ => {}
+            }
+        });
 }
