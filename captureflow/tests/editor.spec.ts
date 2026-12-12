@@ -550,3 +550,81 @@ test("Mac update checks never offer a Windows-only release", async ({ page }) =>
   await page.getByRole("button", { name: "檢查", exact: true }).click();
   await expect(page.locator(".footer-version.has-update")).toContainText("v0.5.25");
 });
+
+test("stamp tool places numbered, cursor and general stamps", async ({ page }) => {
+  await page.getByRole("button", { name: "圖章", exact: true }).click();
+  const panel = page.getByRole("dialog", { name: "圖章" });
+  await expect(panel).toBeVisible();
+  await expect(panel.getByRole("button")).toHaveCount(7 + 3 + 36);
+  await panel.getByRole("button", { name: "數字圖章，第 2 色" }).click();
+  await expect(panel).toBeHidden();
+  const box = (await page.locator(".annotation-stage svg").boundingBox())!;
+  await page.mouse.click(box.x + box.width * 0.3, box.y + box.height * 0.3);
+  await page.mouse.click(box.x + box.width * 0.5, box.y + box.height * 0.3);
+  const numbers = page.locator('[data-object-type="number"]');
+  await expect(numbers).toHaveCount(2);
+  await expect(numbers.nth(1).locator("text")).toHaveText("2");
+  await page.getByRole("spinbutton", { name: "修改序號" }).fill("9");
+  await expect(numbers.nth(1).locator("text")).toHaveText("9");
+  await expect.poll(() => page.evaluate(() => (window as any).qa.saved.at(-1)?.objects.at(-1))).toMatchObject({
+    type: "number", shape: "stamp", color: "#1D5FB4", number: 9,
+  });
+
+  await page.getByRole("button", { name: "選擇圖章" }).click();
+  await page.getByRole("dialog", { name: "圖章" }).getByRole("button", { name: "打勾" }).click();
+  await page.mouse.click(box.x + box.width * 0.6, box.y + box.height * 0.6);
+  await page.getByRole("button", { name: "選擇圖章" }).click();
+  await page.getByRole("dialog", { name: "圖章" }).getByRole("button", { name: "手指游標" }).click();
+  await page.mouse.click(box.x + box.width * 0.7, box.y + box.height * 0.6);
+  await expect(page.locator('[data-object-type="stamp"]')).toHaveCount(2);
+  await expect.poll(() => page.evaluate(() => (window as any).qa.saved.at(-1)?.objects.slice(-2))).toMatchObject([
+    { type: "stamp", kind: "check" },
+    { type: "stamp", kind: "cursor-hand" },
+  ]);
+  await page.getByRole("button", { name: "復原" }).click();
+  await expect(page.locator('[data-object-type="stamp"]')).toHaveCount(1);
+});
+
+test("magnifier tool magnifies an area with selectable callout styles", async ({ page }) => {
+  await page.getByRole("button", { name: "局部放大鏡", exact: true }).click();
+  const box = (await page.locator(".annotation-stage svg").boundingBox())!;
+  await page.mouse.move(box.x + box.width * 0.2, box.y + box.height * 0.6);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.3, box.y + box.height * 0.75);
+  await page.mouse.up();
+  const magnifier = page.locator('[data-object-type="magnifier"]');
+  await expect(magnifier).toHaveCount(1);
+  await expect(magnifier.locator("image")).toHaveAttribute("href", /^data:image\/png/);
+  await expect(magnifier.locator(".magnifier-badge text")).toHaveText("2×");
+  const saved = () => page.evaluate(() => (window as any).qa.saved.at(-1)?.objects.at(-1));
+  await expect.poll(saved).toMatchObject({ type: "magnifier", style: "cone", scale: 2 });
+  const first = await saved();
+  // The lens is placed beside the area and inside the picture.
+  expect(first.lx - first.sx).toBeGreaterThan(0);
+  expect(first.lx + first.sw).toBeLessThanOrEqual(600);
+
+  for (const [name, style] of [["圓形＋箭頭", "arrow"], ["原地放大", "inplace"], ["圓角方框＋連接線", "rectcone"], ["圓形對話框", "bubble"]]) {
+    await page.getByRole("button", { name, exact: true }).click();
+    await expect.poll(saved).toMatchObject({ type: "magnifier", style });
+  }
+  await page.getByRole("button", { name: "3×", exact: true }).click();
+  await expect.poll(saved).toMatchObject({ scale: 3 });
+  await page.getByRole("checkbox", { name: "倍率標籤" }).uncheck();
+  await expect(magnifier.locator(".magnifier-badge")).toHaveCount(0);
+
+  // Dragging the lens moves only the lens; the magnified area stays put.
+  const before = await saved();
+  const lens = magnifier.locator("image");
+  const lensBox = (await lens.boundingBox())!;
+  const scaleX = box.width / 600;
+  await page.mouse.move(box.x + before.lx * scaleX, box.y + before.ly * scaleX);
+  await page.mouse.down();
+  await page.mouse.move(box.x + (before.lx - 30) * scaleX, box.y + (before.ly + 20) * scaleX, { steps: 4 });
+  await page.mouse.up();
+  expect(lensBox.width).toBeGreaterThan(0);
+  await expect.poll(async () => (await saved()).lx).toBeCloseTo(before.lx - 30, 0);
+  expect((await saved()).sx).toBeCloseTo(before.sx, 5);
+
+  await page.getByRole("button", { name: "套用標註並另存圖片" }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).qa.calls.some((c: any) => c.command === "save_composited_image"))).toBe(true);
+});

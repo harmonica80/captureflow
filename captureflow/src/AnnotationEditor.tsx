@@ -4,6 +4,23 @@ import { downloadDir, join } from "@tauri-apps/api/path";
 import { save } from "@tauri-apps/plugin-dialog";
 import { useEffect, useLayoutEffect, useImperativeHandle, useMemo, useRef, useState, type Ref } from "react";
 import { AutoSaveQueue, ownsEditingKeys, type ImageDocument, type SaveState } from "./editorSession";
+import {
+  cursorStamps,
+  formatScale,
+  generalStamps,
+  magnifierBounds,
+  MagnifierGraphic,
+  magnifierLensSize,
+  magnifierScales,
+  MagnifierStyleIcon,
+  magnifierStyles,
+  NumberStampPreview,
+  numberStampColors,
+  placeLens,
+  StampGlyph,
+  type MagnifierFields,
+  type MagnifierStyle,
+} from "./stamps";
 
 type Point = { x: number; y: number };
 type Tool =
@@ -17,7 +34,9 @@ type Tool =
   | "rounded-number"
   | "mosaic"
   | "eraser"
-  | "crop";
+  | "crop"
+  | "stamp"
+  | "magnifier";
 type LineStyle = "solid" | "dashed" | "dotted" | "dashDot";
 type CropHandle = "nw" | "n" | "ne" | "e" | "se" | "s" | "sw" | "w";
 type Base = {
@@ -65,14 +84,25 @@ type TextObject = Base & {
 };
 type NumberObject = Base & {
   type: "number";
-  shape?: "circle" | "roundedRectangle";
+  shape?: "circle" | "roundedRectangle" | "stamp";
   labelColor?: string | null;
   x: number;
   y: number;
   number: number;
   size: number;
 };
+type StampObject = Base & {
+  type: "stamp";
+  kind: string;
+  x: number;
+  y: number;
+  size: number;
+};
+type MagnifierObject = Base & MagnifierFields & { type: "magnifier" };
+type StampChoice = { kind: "number"; color: string } | { kind: string };
 type Annotation =
+  | StampObject
+  | MagnifierObject
   | BoxObject
   | ArrowObject
   | LineObject
@@ -142,6 +172,8 @@ const labelsZh: Record<Tool, string> = {
   mosaic: "馬賽克",
   eraser: "橡皮擦",
   crop: "裁切",
+  stamp: "圖章",
+  magnifier: "局部放大鏡",
 };
 const labelsEn: Record<Tool, string> = {
   rectangle: "Rectangle",
@@ -155,6 +187,8 @@ const labelsEn: Record<Tool, string> = {
   mosaic: "Mosaic",
   eraser: "Eraser",
   crop: "Crop",
+  stamp: "Stamp",
+  magnifier: "Magnifier",
 };
 
 function Icon({ type }: { type: Tool }) {
@@ -217,6 +251,18 @@ function Icon({ type }: { type: Tool }) {
       )}
       {type === "crop" && (
         <path d="M7 3v14a2 2 0 0 0 2 2h12M3 7h12a2 2 0 0 1 2 2v12" {...p} />
+      )}
+      {type === "stamp" && (
+        <>
+          <path d="M9.5 3.5h5v4.5l2.5 3H7l2.5-3z" {...p} />
+          <path d="M5 11h14v5H5zM5 20h14" {...p} />
+        </>
+      )}
+      {type === "magnifier" && (
+        <>
+          <circle cx="10.5" cy="10.5" r="6.5" {...p} />
+          <path d="M15.5 15.5L21 21M8 10.5h5M10.5 8v5" {...p} />
+        </>
       )}
     </svg>
   );
@@ -394,6 +440,9 @@ function bounds(o: Annotation) {
     const width = o.size * (o.shape === "roundedRectangle" ? 1.35 : 1);
     return { x: o.x - width / 2, y: o.y - o.size / 2, width, height: o.size };
   }
+  if (o.type === "stamp")
+    return { x: o.x - o.size / 2, y: o.y - o.size / 2, width: o.size, height: o.size };
+  if (o.type === "magnifier") return magnifierBounds(o);
   return { x: 0, y: 0, width: 0, height: 0 };
 }
 
@@ -418,7 +467,8 @@ function autoNumberColor(background: string) {
 function NumberBadge({ object }: { object: NumberObject }) {
   const { x, y, width, height } = bounds(object);
   const label = String(object.number);
-  let fontSize = height * 0.55;
+  const inner = object.shape === "stamp" ? 0.84 : 1;
+  let fontSize = height * 0.55 * inner;
   let labelX = object.x;
   let labelY = object.y + fontSize * 0.35;
   numberContext ??= document.createElement("canvas").getContext("2d");
@@ -426,7 +476,7 @@ function NumberBadge({ object }: { object: NumberObject }) {
     numberContext.font = `700 ${fontSize}px ${numberFont}`;
     let ink = numberContext.measureText(label);
     const inkWidth = ink.actualBoundingBoxLeft + ink.actualBoundingBoxRight;
-    const maxWidth = width * 0.75;
+    const maxWidth = width * 0.75 * inner;
     if (inkWidth > maxWidth) {
       fontSize *= maxWidth / inkWidth;
       numberContext.font = `700 ${fontSize}px ${numberFont}`;
@@ -441,6 +491,12 @@ function NumberBadge({ object }: { object: NumberObject }) {
     <>
       {object.shape === "roundedRectangle" ? (
         <rect x={x} y={y} width={width} height={height} rx={height * 0.22} fill={object.color} />
+      ) : object.shape === "stamp" ? (
+        <>
+          <circle cx={object.x} cy={object.y + height * 0.03} r={height / 2} fill="#000" opacity="0.18" />
+          <circle cx={object.x} cy={object.y} r={height / 2} fill="#fff" />
+          <circle cx={object.x} cy={object.y} r={(height / 2) * inner} fill={object.color} />
+        </>
       ) : (
         <circle cx={object.x} cy={object.y} r={height / 2} fill={object.color} />
       )}
@@ -483,7 +539,14 @@ function move(o: Annotation, dx: number, dy: number): Annotation {
       ...o,
       points: o.points.map((p) => ({ x: p.x + dx, y: p.y + dy })),
     };
+  if (o.type === "magnifier")
+    return { ...o, sx: o.sx + dx, sy: o.sy + dy, lx: o.lx + dx, ly: o.ly + dy };
   return { ...o, x: o.x + dx, y: o.y + dy };
+}
+/** Dragging a magnifier moves its lens; the guide lines follow. An in-place lens moves with its area. */
+function dragObject(o: Annotation, dx: number, dy: number): Annotation {
+  if (o.type === "magnifier" && o.style !== "inplace") return { ...o, lx: o.lx + dx, ly: o.ly + dy };
+  return move(o, dx, dy);
 }
 function pixelate(ctx: CanvasRenderingContext2D, o: BoxObject, block: number) {
   const x = Math.max(0, Math.floor(o.x)),
@@ -586,6 +649,14 @@ export default function AnnotationEditor({
     [numberBackground, setNumberBackground] = useState("#ff3b30"),
     [numberLabelColor, setNumberLabelColor] = useState<string | null>("#ffffff"),
     [mosaicBlock, setMosaicBlock] = useState(18),
+    [stampChoice, setStampChoice] = useState<StampChoice>({ kind: "number", color: numberStampColors[0] }),
+    [stampSize, setStampSize] = useState(40),
+    [stampPanelOpen, setStampPanelOpen] = useState(false),
+    [magnifierStyle, setMagnifierStyle] = useState<MagnifierStyle>("cone"),
+    [magnifierScale, setMagnifierScale] = useState(2),
+    [magnifierBadge, setMagnifierBadge] = useState(true),
+    [magnifierShadow, setMagnifierShadow] = useState(true),
+    [lensImage, setLensImage] = useState<string | null>(null),
     [loading, setLoading] = useState(true),
     [saving, setSaving] = useState(false),
     [message, setMessage] = useState(""),
@@ -712,6 +783,25 @@ export default function AnnotationEditor({
     color,
     strokeWidth,
   ]);
+  const needsLensImage = tool === "magnifier" || objects.some((o) => o.type === "magnifier");
+  const mosaicKey = useMemo(
+    () => JSON.stringify(objects.filter((o) => o.type === "mosaic")),
+    [objects],
+  );
+  useEffect(() => {
+    if (!needsLensImage || loading) return;
+    // The lens shows the picture (with mosaics) as an embedded image so that saving the
+    // annotation layer also saves the magnified content.
+    const frame = requestAnimationFrame(() => {
+      try {
+        const preview = previewRef.current;
+        if (preview) setLensImage(preview.toDataURL("image/png"));
+      } catch (reason) {
+        setError(String(reason));
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [needsLensImage, loading, mosaicKey, imagePath, width, height]);
   useEffect(() => {
     const id = selectedId || hoveredId;
     if (!id || !svgRef.current) {
@@ -889,6 +979,8 @@ export default function AnnotationEditor({
         setNumberSize(
           Math.max(16, Math.min(240, target.size + step * 2)),
         );
+      } else if (target.type === "stamp") {
+        setStampSize(Math.max(16, Math.min(240, target.size + step * 2)));
       } else if (target.type === "text") {
         setFontSize(
           Math.max(8, Math.min(240, Math.round(target.fontSize + step * 2))),
@@ -912,7 +1004,7 @@ export default function AnnotationEditor({
                     Math.min(240, object.fontSize + step * 2),
                   ),
                 }
-              : object.type === "number"
+              : object.type === "number" || object.type === "stamp"
                 ? {
                     ...object,
                     size: Math.max(16, Math.min(240, object.size + step * 2)),
@@ -1080,6 +1172,31 @@ export default function AnnotationEditor({
       });
       return;
     }
+    if (tool === "stamp") {
+      snapshot();
+      const id = crypto.randomUUID();
+      if (stampChoice.kind === "number" && "color" in stampChoice) {
+        const o: NumberObject = {
+          id,
+          type: "number",
+          shape: "stamp",
+          labelColor: null,
+          x: p.x,
+          y: p.y,
+          number: nextNumber,
+          size: stampSize,
+          color: stampChoice.color,
+          strokeWidth,
+        };
+        setObjects((a) => [...a, o]);
+        setNextNumber((n) => n + 1);
+      } else {
+        const o: StampObject = { id, type: "stamp", kind: stampChoice.kind, x: p.x, y: p.y, size: stampSize, color, strokeWidth };
+        setObjects((a) => [...a, o]);
+      }
+      setSelected(id);
+      return;
+    }
     if (tool === "number" || tool === "rounded-number") {
       snapshot();
       const o: NumberObject = {
@@ -1110,7 +1227,7 @@ export default function AnnotationEditor({
       setObjects((a) =>
         a.map((o) =>
           o.id === moving.id
-            ? move(moving.object, p.x - moving.origin.x, p.y - moving.origin.y)
+            ? dragObject(moving.object, p.x - moving.origin.x, p.y - moving.origin.y)
             : o,
         ),
       );
@@ -1187,6 +1304,20 @@ export default function AnnotationEditor({
       };
     else if (tool === "pen" && penPoints.length > 1)
       o = { id, type: "pen", color, strokeWidth, points: penPoints };
+    else if (tool === "magnifier") {
+      const area = {
+        style: magnifierStyle,
+        sx: (start.x + end.x) / 2,
+        sy: (start.y + end.y) / 2,
+        sw: Math.max(8, Math.abs(end.x - start.x)),
+        sh: Math.max(8, Math.abs(end.y - start.y)),
+        scale: magnifierScale,
+        badge: magnifierBadge,
+        shadow: magnifierShadow,
+      };
+      const lens = placeLens(area, width, height);
+      o = { id, type: "magnifier", color, strokeWidth, ...area, lx: lens.x, ly: lens.y };
+    }
     if (
       o &&
       (tool === "pen" || Math.hypot(end.x - start.x, end.y - start.y) > 3)
@@ -1237,7 +1368,28 @@ export default function AnnotationEditor({
       };
     svg.setPointerCapture(e.pointerId);
     setSelected(o.id);
-    setTool(o.type === "number" && o.shape === "roundedRectangle" ? "rounded-number" : o.type);
+    setTool(
+      o.type === "number" && o.shape === "roundedRectangle"
+        ? "rounded-number"
+        : o.type === "number" && o.shape === "stamp"
+          ? "stamp"
+          : o.type,
+    );
+    setStampPanelOpen(false);
+    if (o.type === "number" && o.shape === "stamp") {
+      setStampChoice({ kind: "number", color: o.color });
+      setStampSize(o.size);
+    }
+    if (o.type === "stamp") {
+      setStampChoice({ kind: o.kind });
+      setStampSize(o.size);
+    }
+    if (o.type === "magnifier") {
+      setMagnifierStyle(o.style);
+      setMagnifierScale(o.scale);
+      setMagnifierBadge(o.badge);
+      setMagnifierShadow(o.shadow);
+    }
     if (o.type !== "number") setColor(o.color);
     setStrokeWidth(o.strokeWidth);
     if (o.type === "number") {
@@ -1277,6 +1429,67 @@ export default function AnnotationEditor({
     };
     window.addEventListener("pointermove", moveCurve);
     window.addEventListener("pointerup", done);
+  }
+  function magnifierHandleDown(
+    e: React.PointerEvent<SVGElement>,
+    o: MagnifierObject,
+    mode: "source" | "resize",
+  ) {
+    e.preventDefault();
+    e.stopPropagation();
+    const svg = e.currentTarget.ownerSVGElement;
+    if (!svg) return;
+    snapshot();
+    const lens = magnifierLensSize(o);
+    const lensCenter = o.style === "inplace" ? { x: o.sx, y: o.sy } : { x: o.lx, y: o.ly };
+    const startDistance = Math.max(4, lens.w / 2);
+    const dragHandle = (ev: PointerEvent) => {
+      const r = svg.getBoundingClientRect(),
+        p = {
+          x: ((ev.clientX - r.left) * width) / r.width,
+          y: ((ev.clientY - r.top) * height) / r.height,
+        };
+      setObjects((items) =>
+        items.map((item) => {
+          if (item.id !== o.id || item.type !== "magnifier") return item;
+          if (mode === "source")
+            return item.style === "inplace"
+              ? { ...item, sx: p.x, sy: p.y, lx: p.x, ly: p.y }
+              : { ...item, sx: p.x, sy: p.y };
+          // Resizing the lens keeps the magnification and changes the magnified area.
+          const ratio = Math.max(0.2, Math.abs(p.x - lensCenter.x) / startDistance);
+          return { ...item, sw: Math.max(8, o.sw * ratio), sh: Math.max(8, o.sh * ratio) };
+        }),
+      );
+    };
+    const done = () => {
+      window.removeEventListener("pointermove", dragHandle);
+      window.removeEventListener("pointerup", done);
+    };
+    window.addEventListener("pointermove", dragHandle);
+    window.addEventListener("pointerup", done);
+  }
+  function updateMagnifier(patch: Partial<MagnifierFields>) {
+    if (patch.style) setMagnifierStyle(patch.style);
+    if (patch.scale) setMagnifierScale(patch.scale);
+    if (patch.badge !== undefined) setMagnifierBadge(patch.badge);
+    if (patch.shadow !== undefined) setMagnifierShadow(patch.shadow);
+    if (selected?.type !== "magnifier") return;
+    const next = { ...selected, ...patch };
+    // Switching to or from the in-place style needs a new lens position.
+    if (patch.style && (patch.style === "inplace") !== (selected.style === "inplace")) {
+      const lens = placeLens(next, width, height);
+      next.lx = lens.x;
+      next.ly = lens.y;
+    }
+    updateSelected(next);
+  }
+  function chooseStamp(choice: StampChoice) {
+    setStampChoice(choice);
+    setStampPanelOpen(false);
+    setTool("stamp");
+    // A choice from the panel is for the next stamp, not the one that was just placed.
+    setSelected(null);
   }
   function textObjectFromEditing(value: string): TextObject {
     if (!editing) throw new Error("Text editing is not active");
@@ -1640,9 +1853,12 @@ export default function AnnotationEditor({
                 title={labels[t]}
                 aria-label={labels[t]}
                   aria-pressed={tool === t}
+                aria-expanded={t === "stamp" ? stampPanelOpen : undefined}
                 onClick={() => {
                   setTool(t);
                   setPaletteOpen(false);
+                  setStampPanelOpen(t === "stamp" ? !(tool === "stamp" && stampPanelOpen) : false);
+                  if (t === "stamp" || t === "magnifier") setSelected(null);
                   if (t === "number" || t === "rounded-number") {
                     setSelected(null);
                   }
@@ -1654,7 +1870,7 @@ export default function AnnotationEditor({
             ))}
           </div>
           <div className="toolbar-divider" />
-          {tool !== "number" && tool !== "rounded-number" && <button
+          {tool !== "number" && tool !== "rounded-number" && !(tool === "stamp" && stampChoice.kind === "number") && <button
             className="current-color"
             style={{ background: color }}
             title="選擇顏色"
@@ -1662,7 +1878,7 @@ export default function AnnotationEditor({
             aria-expanded={paletteOpen}
             onClick={() => setPaletteOpen((open) => !open)}
           />}
-          <label className="stroke-control">
+          {tool !== "stamp" && <label className="stroke-control">
             粗細
             <input
               type="range"
@@ -1676,7 +1892,7 @@ export default function AnnotationEditor({
               }}
             />
             <output>{strokeWidth}</output>
-          </label>
+          </label>}
           {(tool === "rectangle" ||
             tool === "ellipse" ||
             tool === "line" ||
@@ -1757,7 +1973,147 @@ export default function AnnotationEditor({
             ))}
           </div>
         )}
+        {stampPanelOpen && (
+          <div className="stamp-panel" role="dialog" aria-label={language === "en" ? "Stamps" : "圖章"}>
+            <div className="stamp-section-title">{language === "en" ? "Number stamps" : "數字圖章"}</div>
+            <div className="stamp-grid">
+              {numberStampColors.map((c, index) => (
+                <button
+                  key={c}
+                  className={stampChoice.kind === "number" && "color" in stampChoice && stampChoice.color === c ? "active" : ""}
+                  title={language === "en" ? `Number stamp, color ${index + 1}` : `數字圖章，第 ${index + 1} 色`}
+                  aria-label={language === "en" ? `Number stamp, color ${index + 1}` : `數字圖章，第 ${index + 1} 色`}
+                  onClick={() => chooseStamp({ kind: "number", color: c })}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><NumberStampPreview color={c} /></svg>
+                </button>
+              ))}
+            </div>
+            <div className="stamp-section-title">{language === "en" ? "Cursor stamps" : "游標圖章"}</div>
+            <div className="stamp-grid">
+              {cursorStamps.map((stamp) => (
+                <button
+                  key={stamp.id}
+                  className={stampChoice.kind === stamp.id ? "active" : ""}
+                  title={language === "en" ? stamp.en : stamp.zh}
+                  aria-label={language === "en" ? stamp.en : stamp.zh}
+                  onClick={() => chooseStamp({ kind: stamp.id })}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><StampGlyph kind={stamp.id} color={color} /></svg>
+                </button>
+              ))}
+            </div>
+            <div className="stamp-section-title">{language === "en" ? "General stamps" : "一般圖章"}</div>
+            <div className="stamp-grid">
+              {generalStamps.map((stamp) => (
+                <button
+                  key={stamp.id}
+                  className={stampChoice.kind === stamp.id ? "active" : ""}
+                  title={language === "en" ? stamp.en : stamp.zh}
+                  aria-label={language === "en" ? stamp.en : stamp.zh}
+                  onClick={() => chooseStamp({ kind: stamp.id })}
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true"><StampGlyph kind={stamp.id} color={color} /></svg>
+                </button>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
+      {tool === "stamp" && (
+        <div className="property-bar stamp-property-bar">
+          <button
+            type="button"
+            className="stamp-current"
+            aria-expanded={stampPanelOpen}
+            onClick={() => setStampPanelOpen((open) => !open)}
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              {stampChoice.kind === "number" && "color" in stampChoice
+                ? <NumberStampPreview color={stampChoice.color} />
+                : <StampGlyph kind={stampChoice.kind} color={color} />}
+            </svg>
+            {language === "en" ? "Choose stamp" : "選擇圖章"}
+          </button>
+          <label>
+            {language === "en" ? "Size" : "大小"}
+            <input
+              type="range"
+              min="16"
+              max="240"
+              value={selected?.type === "stamp" || selected?.type === "number" ? selected.size : stampSize}
+              onChange={(e) => {
+                const n = +e.target.value;
+                setStampSize(n);
+                if (selected?.type === "stamp" || selected?.type === "number") updateSelected({ size: n });
+              }}
+            />
+            <output>{selected?.type === "stamp" || selected?.type === "number" ? selected.size : stampSize}</output>
+          </label>
+          <span>{language === "en" ? "Click the picture to place the stamp." : "在圖片上點一下即可放上圖章。"}</span>
+        </div>
+      )}
+      {tool === "magnifier" && (
+        <div className="property-bar magnifier-property-bar">
+          <span className="property-label">{language === "en" ? "Style" : "樣式"}</span>
+          <div className="magnifier-styles" role="group" aria-label={language === "en" ? "Magnifier style" : "放大鏡樣式"}>
+            {magnifierStyles.map((style) => {
+              const active = (selected?.type === "magnifier" ? selected.style : magnifierStyle) === style.id;
+              return (
+                <button
+                  key={style.id}
+                  type="button"
+                  className={active ? "active" : undefined}
+                  aria-pressed={active}
+                  title={language === "en" ? style.en : style.zh}
+                  aria-label={language === "en" ? style.en : style.zh}
+                  onClick={() => updateMagnifier({ style: style.id })}
+                >
+                  <MagnifierStyleIcon style={style.id} />
+                </button>
+              );
+            })}
+          </div>
+          <span className="property-label">{language === "en" ? "Zoom" : "倍率"}</span>
+          <div className="magnifier-scales" role="group" aria-label={language === "en" ? "Magnification" : "放大倍率"}>
+            {magnifierScales.map((scale) => {
+              const active = (selected?.type === "magnifier" ? selected.scale : magnifierScale) === scale;
+              return (
+                <button
+                  key={scale}
+                  type="button"
+                  className={active ? "active" : undefined}
+                  aria-pressed={active}
+                  onClick={() => updateMagnifier({ scale })}
+                >
+                  {formatScale(scale)}
+                </button>
+              );
+            })}
+          </div>
+          <label>
+            <input
+              type="checkbox"
+              checked={selected?.type === "magnifier" ? selected.badge : magnifierBadge}
+              onChange={(e) => updateMagnifier({ badge: e.target.checked })}
+            />
+            {language === "en" ? "Zoom label" : "倍率標籤"}
+          </label>
+          <label>
+            <input
+              type="checkbox"
+              checked={selected?.type === "magnifier" ? selected.shadow : magnifierShadow}
+              onChange={(e) => updateMagnifier({ shadow: e.target.checked })}
+            />
+            {language === "en" ? "Shadow" : "陰影"}
+          </label>
+          <span>
+            {language === "en"
+              ? "Drag over the area to magnify. Drag the lens to move it; drag the small handles to move the area or resize."
+              : "在圖片上框選要放大的地方。拖曳放大圖可移動位置；拖曳小圓點可移動放大範圍或調整大小。"}
+          </span>
+        </div>
+      )}
       {tool === "crop" && (
         <div className="property-bar crop-property-bar" role="status">
           <span>
@@ -1877,7 +2233,8 @@ export default function AnnotationEditor({
           </label>
         </div>
       )}
-      {(tool === "number" || tool === "rounded-number" || selected?.type === "number") && (
+      {(tool === "number" || tool === "rounded-number" || selected?.type === "number" ||
+        (tool === "stamp" && stampChoice.kind === "number")) && (
         <div className="property-bar">
           <label>
             {selected?.type === "number" ? "修改序號" : "下一個序號"}
@@ -2113,6 +2470,28 @@ export default function AnnotationEditor({
                       <NumberBadge object={o} />
                     </g>
                   );
+                if (o.type === "stamp")
+                  return (
+                    <g key={o.id} {...common}>
+                      <rect x={o.x - o.size / 2} y={o.y - o.size / 2} width={o.size} height={o.size} fill="transparent" />
+                      <g transform={`translate(${o.x - o.size / 2} ${o.y - o.size / 2}) scale(${o.size / 24})`}>
+                        <StampGlyph kind={o.kind} color={o.color} />
+                      </g>
+                    </g>
+                  );
+                if (o.type === "magnifier")
+                  return (
+                    <g key={o.id} {...common}>
+                      <MagnifierGraphic
+                        object={o}
+                        color={o.color}
+                        strokeWidth={o.strokeWidth}
+                        imageUrl={lensImage}
+                        imageWidth={width}
+                        imageHeight={height}
+                      />
+                    </g>
+                  );
                 return (
                   <rect
                     key={o.id}
@@ -2155,6 +2534,32 @@ export default function AnnotationEditor({
                         />
                       );
                     })()}
+                  {hover.type === "magnifier" && selectedId === hover.id && (() => {
+                    const lens = magnifierLensSize(hover);
+                    const cx = hover.style === "inplace" ? hover.sx : hover.lx;
+                    const cy = hover.style === "inplace" ? hover.sy : hover.ly;
+                    const r = Math.max(5, 7 / (zoom / 100));
+                    return (
+                      <>
+                        {hover.style !== "inplace" && (
+                          <circle
+                            className="control-point magnifier-source-point"
+                            cx={hover.sx}
+                            cy={hover.sy}
+                            r={r}
+                            onPointerDown={(e) => magnifierHandleDown(e, hover, "source")}
+                          />
+                        )}
+                        <circle
+                          className="control-point magnifier-resize-point"
+                          cx={cx + lens.w / 2}
+                          cy={cy}
+                          r={r}
+                          onPointerDown={(e) => magnifierHandleDown(e, hover, "resize")}
+                        />
+                      </>
+                    );
+                  })()}
                   {hover.type === "arrow" && (
                     <circle
                       className="control-point curve-point"
@@ -2191,6 +2596,16 @@ export default function AnnotationEditor({
                       ));
                     })()}
                 </g>
+              )}
+              {draft && tool === "magnifier" && (
+                <rect
+                  className="magnifier-draft"
+                  {...draft}
+                  fill="rgba(23, 105, 170, 0.08)"
+                  stroke="#1769aa"
+                  strokeWidth={Math.max(1, 1.5 / (zoom / 100))}
+                  strokeDasharray={`${6 / (zoom / 100)} ${4 / (zoom / 100)}`}
+                />
               )}
               {draft && tool === "rectangle" && (
                 <rect
