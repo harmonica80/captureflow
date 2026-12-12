@@ -148,6 +148,10 @@ func renderingTests()throws->J {
                 last=offset
             }
             try check(stitched.height==600,"up and down scrolling stitches each row once")
+            // A jump far back up beyond one viewport is found by the full search.
+            if let frame=full.cropping(to:CGRect(x:0,y:20,width:320,height:240)) {
+                try check((try locate(stitched,frame,last))==20,"a far jump back up is re-located")
+            }
         }
     } else {try check(false,"scrolling capture starts")}
     canvas.toggleLong(nil)
