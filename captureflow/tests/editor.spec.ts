@@ -614,6 +614,12 @@ test("magnifier tool magnifies an area with selectable callout styles", async ({
   await page.getByRole("checkbox", { name: "倍率標籤" }).uncheck();
   await expect(magnifier.locator(".magnifier-badge")).toHaveCount(0);
 
+  // The hover frame hugs the magnifier, not the whole picture held inside the lens.
+  await magnifier.hover();
+  const frame = (await page.locator(".annotation-hover").boundingBox())!;
+  expect(frame.width).toBeLessThan(box.width * 0.9);
+  expect(frame.height).toBeLessThan(box.height * 0.9);
+
   // Dragging the lens moves only the lens; the magnified area stays put.
   const before = await saved();
   const lens = magnifier.locator("image");
@@ -630,3 +636,4 @@ test("magnifier tool magnifies an area with selectable callout styles", async ({
   await page.getByRole("button", { name: "套用標註並另存圖片" }).click();
   await expect.poll(() => page.evaluate(() => (window as any).qa.calls.some((c: any) => c.command === "save_composited_image"))).toBe(true);
 });
+

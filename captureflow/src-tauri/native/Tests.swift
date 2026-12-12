@@ -113,21 +113,28 @@ func renderingTests()throws->J {
     canvas.press("magnifier");try check(canvas.tool=="magnifier","toolbar selects the magnifier")
     try check(canvas.toolbarLayout()?.properties != nil,"magnifier tool shows its style row")
     let beforeMagnifier=canvas.objects.count
-    canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:200,y:300)))
-    canvas.mouseDragged(with:event(.leftMouseDragged,CGPoint(x:240,y:340)))
-    canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:240,y:340)))
+    canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:600,y:100)))
+    canvas.mouseDragged(with:event(.leftMouseDragged,CGPoint(x:640,y:140)))
+    canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:640,y:140)))
     try check(canvas.objects.count==beforeMagnifier+1,"dragging with the magnifier adds a magnifier")
     if let lens=canvas.objects.last,str(lens,"type")=="magnifier" {
         let g=MagnifierShape(lens)
-        try check(g.sx==220 && g.sy==320 && g.sw==40 && g.scale==2,"magnifier source follows the dragged area")
+        try check(g.sx==620 && g.sy==120 && g.sw==40 && g.scale==2,"magnifier source follows the dragged area")
         try check(canvas.selection!.contains(g.lensRect),"lens is placed inside the selection")
         try check(!g.lensRect.intersects(g.sourceRect),"lens sits beside the magnified area")
         try check(hitObject(lens,CGPoint(x:g.lx,y:g.ly),2),"magnifier lens is hit-testable")
         let shifted=moved(lens,-100,-80)
-        try check(n(shifted,"sx")==120 && n(shifted,"lx")==g.lx-100,"export shifts the source and lens together")
+        try check(n(shifted,"sx")==520 && n(shifted,"lx")==g.lx-100,"export shifts the source and lens together")
         canvas.selected=canvas.objects.count-1
-        canvas.changeMagnifier(0);try check(str(canvas.objects.last!,"style")=="arrow","style cell cycles the selected magnifier")
-        canvas.changeMagnifier(1);try check(n(canvas.objects.last!,"scale")==3,"zoom cell cycles the selected magnifier")
+        canvas.changeMagnifier("style:arrow");try check(str(canvas.objects.last!,"style")=="arrow","style button restyles the selected magnifier")
+        canvas.changeMagnifier("scale");try check(n(canvas.objects.last!,"scale")==3,"zoom cell cycles the selected magnifier")
+        // With the magnifier tool still active, pressing on the lens moves it instead of drawing a new one.
+        let moving=canvas.objects.last!,lensBefore=MagnifierShape(moving),countBefore=canvas.objects.count
+        canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:lensBefore.lx,y:lensBefore.ly)))
+        canvas.mouseDragged(with:event(.leftMouseDragged,CGPoint(x:lensBefore.lx+10,y:lensBefore.ly+6)))
+        canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:lensBefore.lx+10,y:lensBefore.ly+6)))
+        let lensAfter=MagnifierShape(canvas.objects.last!)
+        try check(canvas.objects.count==countBefore && abs(lensAfter.lx-lensBefore.lx-10)<0.5 && lensAfter.sx==lensBefore.sx,"pressing a magnifier with its tool active moves the lens")
         try snapshot("native-magnifier.png")
         canvas.selected=nil
     } else {try check(false,"magnifier object created")}

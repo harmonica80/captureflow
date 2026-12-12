@@ -183,16 +183,6 @@ impl MagnifierStyle {
         self != Self::Rectcone
     }
 
-    fn next(self) -> Self {
-        match self {
-            Self::Cone => Self::Arrow,
-            Self::Arrow => Self::Inplace,
-            Self::Inplace => Self::Rectcone,
-            Self::Rectcone => Self::Bubble,
-            Self::Bubble => Self::Cone,
-        }
-    }
-
     fn label(self, english: bool) -> &'static str {
         match (self, english) {
             (Self::Cone, false) => "圓形＋連接線",
@@ -208,6 +198,14 @@ impl MagnifierStyle {
         }
     }
 }
+
+const MAGNIFIER_STYLES: [MagnifierStyle; 5] = [
+    MagnifierStyle::Cone,
+    MagnifierStyle::Arrow,
+    MagnifierStyle::Inplace,
+    MagnifierStyle::Rectcone,
+    MagnifierStyle::Bubble,
+];
 
 fn next_magnifier_scale(scale: f32) -> f32 {
     MAGNIFIER_SCALES
@@ -2073,6 +2071,7 @@ mod platform {
         frame_difference, locate_frame, next_magnifier_scale, number_ink, place_magnifier_lens,
         push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
         MagnifierGeometry, MagnifierStyle, NativeAnnotation, NumberShape, SelectedArea,
+        MAGNIFIER_STYLES,
     };
     use crate::capture::RectInfo;
     use std::{
@@ -2342,7 +2341,7 @@ mod platform {
 
     #[derive(Clone, Copy)]
     enum MagnifierChange {
-        Style,
+        Style(MagnifierStyle),
         Scale,
         Badge,
         Shadow,
@@ -2580,7 +2579,7 @@ mod platform {
         fn change_magnifier(&mut self, change: MagnifierChange) {
             let (style, scale, badge, shadow) = self.magnifier_settings();
             let (style, scale, badge, shadow) = match change {
-                MagnifierChange::Style => (style.next(), scale, badge, shadow),
+                MagnifierChange::Style(next) => (next, scale, badge, shadow),
                 MagnifierChange::Scale => (style, next_magnifier_scale(scale), badge, shadow),
                 MagnifierChange::Badge => (style, scale, !badge, shadow),
                 MagnifierChange::Shadow => (style, scale, badge, !shadow),
@@ -4670,15 +4669,37 @@ mod platform {
         )
     }
 
-    fn magnifier_cells(panel: RECT) -> [RECT; 4] {
-        const WIDTHS: [i32; 4] = [212, 112, 112, 112];
-        let available = (panel.right - panel.left - 20).max(40);
-        let total: i32 = WIDTHS.iter().sum();
-        let factor = (available as f32 / total as f32).min(1.0);
-        let mut left = panel.left + 4;
-        let mut cells = [RECT::default(); 4];
-        for (cell, width) in cells.iter_mut().zip(WIDTHS) {
-            let width = ((width as f32 * factor) as i32).max(10);
+    struct MagnifierPanel {
+        label: RECT,
+        styles: [RECT; 5],
+        options: [RECT; 3],
+    }
+
+    /// The magnifier row: a "Style" label, five style buttons drawn like the
+    /// toolbar buttons, then the zoom, zoom-label and shadow cells.
+    fn magnifier_panel(panel: RECT) -> MagnifierPanel {
+        const LABEL: i32 = 52;
+        let label = RECT {
+            left: panel.left + 4,
+            top: panel.top,
+            right: panel.left + 4 + LABEL,
+            bottom: panel.bottom,
+        };
+        let mut styles = [RECT::default(); 5];
+        for (index, cell) in styles.iter_mut().enumerate() {
+            let left = label.right + index as i32 * TOOL_SIZE;
+            *cell = RECT {
+                left,
+                top: panel.top,
+                right: left + TOOL_SIZE,
+                bottom: panel.bottom,
+            };
+        }
+        let available = (panel.right - styles[4].right - 24).max(30);
+        let width = (available / 3).clamp(10, 112);
+        let mut left = styles[4].right + 12;
+        let mut options = [RECT::default(); 3];
+        for cell in options.iter_mut() {
             *cell = RECT {
                 left,
                 top: panel.top + 4,
@@ -4687,7 +4708,11 @@ mod platform {
             };
             left += width + 4;
         }
-        cells
+        MagnifierPanel {
+            label,
+            styles,
+            options,
+        }
     }
 
     fn hit_annotation_property(
@@ -4696,17 +4721,24 @@ mod platform {
         magnifier: bool,
     ) -> Option<AnnotationProperty> {
         if magnifier {
-            let changes = [
-                MagnifierChange::Style,
-                MagnifierChange::Scale,
-                MagnifierChange::Badge,
-                MagnifierChange::Shadow,
-            ];
-            return magnifier_cells(layout.properties?)
+            let cells = magnifier_panel(layout.properties?);
+            let style = cells
+                .styles
                 .into_iter()
-                .zip(changes)
+                .zip(MAGNIFIER_STYLES)
                 .find(|(cell, _)| point_in_rect(point, *cell))
-                .map(|(_, change)| AnnotationProperty::Magnifier(change));
+                .map(|(_, style)| MagnifierChange::Style(style));
+            let option = cells
+                .options
+                .into_iter()
+                .zip([
+                    MagnifierChange::Scale,
+                    MagnifierChange::Badge,
+                    MagnifierChange::Shadow,
+                ])
+                .find(|(cell, _)| point_in_rect(point, *cell))
+                .map(|(_, change)| change);
+            return style.or(option).map(AnnotationProperty::Magnifier);
         }
         let (first, second) = property_cells(layout.properties?);
         if point_in_rect(point, first) {
@@ -4838,57 +4870,70 @@ mod platform {
         state: &SelectorState,
         selection: RectInfo,
     ) {
-        let Some(button) = hit_annotation_toolbar(state.cursor_position, selection, state) else {
-            return;
-        };
-        let (zh, en) = match button {
-            ToolbarButton::Capture => ("確認擷取", "Capture"),
-            ToolbarButton::LongCapture => ("長擷圖", "Scrolling capture"),
-            ToolbarButton::Cancel => ("取消", "Cancel"),
-            ToolbarButton::Pin => ("擷取並釘選到螢幕", "Capture and pin to screen"),
-            ToolbarButton::Tool(AnnotationTool::Rectangle) => ("矩形", "Rectangle"),
-            ToolbarButton::Tool(AnnotationTool::Ellipse) => ("橢圓", "Ellipse"),
-            ToolbarButton::Tool(AnnotationTool::Line) => ("直線", "Line"),
-            ToolbarButton::Tool(AnnotationTool::Freehand) => ("畫筆", "Freehand"),
-            ToolbarButton::Tool(AnnotationTool::Arrow) => ("箭頭", "Arrow"),
-            ToolbarButton::Tool(AnnotationTool::Text) => (
-                "文字 · 點兩下物件可重編",
-                "Text · Double-click an object to edit",
-            ),
-            ToolbarButton::Tool(AnnotationTool::Number) => (
-                "編號 · 點兩下物件可重編",
-                "Number · Double-click an object to edit",
-            ),
-            ToolbarButton::Tool(AnnotationTool::RoundedNumber) => (
-                "圓角矩形編號 · 點兩下物件可重編",
-                "Rounded rectangle number · Double-click an object to edit",
-            ),
-            ToolbarButton::Tool(AnnotationTool::Mosaic) => ("馬賽克", "Mosaic"),
-            ToolbarButton::Tool(AnnotationTool::Magnifier) => (
-                "局部放大鏡 · 拖曳框選要放大的區域",
-                "Magnifier · Drag over the area to magnify",
-            ),
-            ToolbarButton::Tool(AnnotationTool::Eraser) => ("橡皮擦", "Eraser"),
-            ToolbarButton::Color if state.number_tool_active() => {
-                ("選擇編號背景色", "Choose number background")
-            }
-            ToolbarButton::NumberLabelColor if state.number_colors().1.is_none() => {
-                ("編號文字色（自動）", "Number text color (automatic)")
-            }
-            ToolbarButton::NumberLabelColor => ("編號文字色", "Number text color"),
-            ToolbarButton::Color => ("選擇顏色", "Choose color"),
-            ToolbarButton::Thinner => ("縮小筆寬或字級", "Decrease width or size"),
-            ToolbarButton::Thickness => ("粗細／大小", "Stroke width or size"),
-            ToolbarButton::Thicker => ("增加筆寬或字級", "Increase width or size"),
-            ToolbarButton::Style => match state.line_style {
-                LineStyle::Solid => ("實線 · 點按切換", "Solid · Click to cycle"),
-                LineStyle::Dashed => ("虛線 · 點按切換", "Dashed · Click to cycle"),
-                LineStyle::Dotted => ("點線 · 點按切換", "Dotted · Click to cycle"),
-                LineStyle::DashDot => ("點劃線 · 點按切換", "Dash-dot · Click to cycle"),
+        let style_hint = (state.annotation_tool == Some(AnnotationTool::Magnifier))
+            .then(|| annotation_toolbar_layout(selection, state).properties)
+            .flatten()
+            .and_then(|panel| {
+                magnifier_panel(panel)
+                    .styles
+                    .into_iter()
+                    .zip(MAGNIFIER_STYLES)
+                    .find(|(cell, _)| point_in_rect(state.cursor_position, *cell))
+                    .map(|(_, style)| (style.label(false), style.label(true)))
+            });
+        let button = hit_annotation_toolbar(state.cursor_position, selection, state);
+        let (zh, en) = match (style_hint, button) {
+            (Some(hint), _) => hint,
+            (None, None) => return,
+            (None, Some(button)) => match button {
+                ToolbarButton::Capture => ("確認擷取", "Capture"),
+                ToolbarButton::LongCapture => ("長擷圖", "Scrolling capture"),
+                ToolbarButton::Cancel => ("取消", "Cancel"),
+                ToolbarButton::Pin => ("擷取並釘選到螢幕", "Capture and pin to screen"),
+                ToolbarButton::Tool(AnnotationTool::Rectangle) => ("矩形", "Rectangle"),
+                ToolbarButton::Tool(AnnotationTool::Ellipse) => ("橢圓", "Ellipse"),
+                ToolbarButton::Tool(AnnotationTool::Line) => ("直線", "Line"),
+                ToolbarButton::Tool(AnnotationTool::Freehand) => ("畫筆", "Freehand"),
+                ToolbarButton::Tool(AnnotationTool::Arrow) => ("箭頭", "Arrow"),
+                ToolbarButton::Tool(AnnotationTool::Text) => (
+                    "文字 · 點兩下物件可重編",
+                    "Text · Double-click an object to edit",
+                ),
+                ToolbarButton::Tool(AnnotationTool::Number) => (
+                    "編號 · 點兩下物件可重編",
+                    "Number · Double-click an object to edit",
+                ),
+                ToolbarButton::Tool(AnnotationTool::RoundedNumber) => (
+                    "圓角矩形編號 · 點兩下物件可重編",
+                    "Rounded rectangle number · Double-click an object to edit",
+                ),
+                ToolbarButton::Tool(AnnotationTool::Mosaic) => ("馬賽克", "Mosaic"),
+                ToolbarButton::Tool(AnnotationTool::Magnifier) => (
+                    "局部放大鏡 · 拖曳框選要放大的區域",
+                    "Magnifier · Drag over the area to magnify",
+                ),
+                ToolbarButton::Tool(AnnotationTool::Eraser) => ("橡皮擦", "Eraser"),
+                ToolbarButton::Color if state.number_tool_active() => {
+                    ("選擇編號背景色", "Choose number background")
+                }
+                ToolbarButton::NumberLabelColor if state.number_colors().1.is_none() => {
+                    ("編號文字色（自動）", "Number text color (automatic)")
+                }
+                ToolbarButton::NumberLabelColor => ("編號文字色", "Number text color"),
+                ToolbarButton::Color => ("選擇顏色", "Choose color"),
+                ToolbarButton::Thinner => ("縮小筆寬或字級", "Decrease width or size"),
+                ToolbarButton::Thickness => ("粗細／大小", "Stroke width or size"),
+                ToolbarButton::Thicker => ("增加筆寬或字級", "Increase width or size"),
+                ToolbarButton::Style => match state.line_style {
+                    LineStyle::Solid => ("實線 · 點按切換", "Solid · Click to cycle"),
+                    LineStyle::Dashed => ("虛線 · 點按切換", "Dashed · Click to cycle"),
+                    LineStyle::Dotted => ("點線 · 點按切換", "Dotted · Click to cycle"),
+                    LineStyle::DashDot => ("點劃線 · 點按切換", "Dash-dot · Click to cycle"),
+                },
+                ToolbarButton::Undo => ("復原", "Undo"),
+                ToolbarButton::Redo => ("重做", "Redo"),
+                ToolbarButton::Delete => ("刪除選取的標註", "Delete selected annotation"),
             },
-            ToolbarButton::Undo => ("復原", "Undo"),
-            ToolbarButton::Redo => ("重做", "Redo"),
-            ToolbarButton::Delete => ("刪除選取的標註", "Delete selected annotation"),
         };
         let text = if state.english { en } else { zh };
         let width = text
@@ -5187,13 +5232,20 @@ mod platform {
         let label = |zh, en| if state.english { en } else { zh };
         if state.annotation_tool == Some(AnnotationTool::Magnifier) {
             let (style, scale, badge, shadow) = state.magnifier_settings();
-            let cells = magnifier_cells(panel);
+            let cells = magnifier_panel(panel);
+            for (index, (cell, candidate)) in cells.styles.iter().zip(MAGNIFIER_STYLES).enumerate()
+            {
+                draw_toolbar_icon(
+                    dc,
+                    MAGNIFIER_STYLE_ICON + index,
+                    cell.left,
+                    cell.top,
+                    state,
+                    candidate == style,
+                    true,
+                );
+            }
             let texts = [
-                format!(
-                    "{}{}",
-                    label("樣式：", "Style: "),
-                    style.label(state.english)
-                ),
                 format!(
                     "{}{}",
                     label("倍率：", "Zoom: "),
@@ -5203,10 +5255,17 @@ mod platform {
                 label("陰影", "Shadow").to_string(),
             ];
             with_smoothed_property_font(dc, || {
-                for (index, (cell, text)) in cells.iter().zip(texts.iter()).enumerate() {
+                draw_property_text(
+                    dc,
+                    cells.label.left + 4,
+                    cells.label.top + 12,
+                    label("樣式", "Style"),
+                    0x0025_2525,
+                );
+                for (index, (cell, text)) in cells.options.iter().zip(texts.iter()).enumerate() {
                     let checked = match index {
-                        2 => Some(badge),
-                        3 => Some(shadow),
+                        1 => Some(badge),
+                        2 => Some(shadow),
                         _ => None,
                     };
                     draw_magnifier_cell(dc, state, *cell, text, checked);
@@ -5584,6 +5643,9 @@ mod platform {
         DeleteObject(border.into());
     }
 
+    /// Toolbar icon indices 30-34 are the magnifier styles, in MAGNIFIER_STYLES order.
+    const MAGNIFIER_STYLE_ICON: usize = 30;
+
     #[derive(Clone, Copy, Eq, Hash, PartialEq)]
     struct ToolIcon {
         icon: usize,
@@ -5869,6 +5931,65 @@ mod platform {
                 path.line_to(29.0, 17.0);
                 path.move_to(22.0, 20.0);
                 path.line_to(22.0, 28.0);
+            }
+            30..=34 => {
+                // Same glyphs as the editor's style buttons (28 x 26 grid).
+                let at = |x: f32, y: f32| (2.4 + 1.4 * x, 3.8 + 1.4 * y);
+                let circle = |path: &mut tiny_skia::PathBuilder, x: f32, y: f32, r: f32| {
+                    let (cx, cy) = at(x, y);
+                    if let Some(rect) =
+                        tiny_skia::Rect::from_xywh(cx - r * 1.4, cy - r * 1.4, r * 2.8, r * 2.8)
+                    {
+                        path.push_oval(rect);
+                    }
+                };
+                let line = |path: &mut tiny_skia::PathBuilder, points: &[(f32, f32)]| {
+                    for (step, &(x, y)) in points.iter().enumerate() {
+                        let (px, py) = at(x, y);
+                        if step == 0 {
+                            path.move_to(px, py);
+                        } else {
+                            path.line_to(px, py);
+                        }
+                    }
+                };
+                let rounded =
+                    |path: &mut tiny_skia::PathBuilder, x: f32, y: f32, w: f32, h: f32, r: f32| {
+                        let (left, top) = at(x, y);
+                        if let Some(rect) = tiny_skia::Rect::from_xywh(left, top, w * 1.4, h * 1.4)
+                        {
+                            push_rounded_rectangle(path, rect, r * 1.4);
+                        }
+                    };
+                match index - MAGNIFIER_STYLE_ICON {
+                    0 => {
+                        circle(&mut path, 6.0, 19.0, 3.0);
+                        circle(&mut path, 18.0, 9.0, 7.0);
+                        line(&mut path, &[(4.0, 17.0), (12.0, 4.5)]);
+                        line(&mut path, &[(8.5, 21.0), (23.0, 12.0)]);
+                    }
+                    1 => {
+                        circle(&mut path, 5.5, 19.5, 3.0);
+                        line(&mut path, &[(8.0, 17.0), (12.5, 12.5)]);
+                        line(&mut path, &[(10.0, 12.5), (13.0, 12.5), (13.0, 15.5)]);
+                        circle(&mut path, 19.0, 8.0, 6.5);
+                    }
+                    2 => {
+                        circle(&mut path, 14.0, 13.0, 10.0);
+                        line(&mut path, &[(10.0, 13.0), (18.0, 13.0)]);
+                        line(&mut path, &[(14.0, 9.0), (14.0, 17.0)]);
+                    }
+                    3 => {
+                        rounded(&mut path, 2.5, 16.5, 6.0, 5.0, 1.0);
+                        rounded(&mut path, 12.0, 2.5, 13.5, 11.0, 2.5);
+                        line(&mut path, &[(2.5, 16.5), (12.0, 2.5)]);
+                        line(&mut path, &[(8.5, 21.5), (25.5, 13.5)]);
+                    }
+                    _ => {
+                        line(&mut path, &[(8.0, 21.5), (9.5, 14.5)]);
+                        circle(&mut path, 15.0, 10.0, 8.5);
+                    }
+                }
             }
             21 => {
                 if let Some(rect) = tiny_skia::Rect::from_xywh(10.0, 10.0, 19.0, 19.0) {

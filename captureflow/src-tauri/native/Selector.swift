@@ -70,6 +70,21 @@ func drawToolbarGlyph(_ index:Int,_ cell:CGRect,_ ink:NSColor,swatch:NSColor?=ni
     case 19:path.move(to:p(11,31));path.curve(to:p(30,18),controlPoint1:p(11,20),controlPoint2:p(19,15))
         poly([(30,18),(24,12)]);poly([(30,18),(23,24)])
     case 20:poly([(13,15),(31,15)]);poly([(18,15),(18,12),(26,12),(26,15)]);poly([(15,17),(17,32),(27,32),(29,17)]);poly([(22,20),(22,28)])
+    case 30...34:
+        // Same glyphs as the editor's style buttons (28 × 26 grid mapped onto the 44 grid).
+        func e(_ x:CGFloat,_ y:CGFloat)->(CGFloat,CGFloat) {(2.4+1.4*x,3.8+1.4*y)}
+        func circle(_ x:CGFloat,_ y:CGFloat,_ radius:CGFloat) {let c=e(x,y);path.appendOval(in:r(c.0-radius*1.4,c.1-radius*1.4,radius*2.8,radius*2.8))}
+        func lines(_ pts:[(CGFloat,CGFloat)]) {poly(pts.map{e($0.0,$0.1)})}
+        func box(_ x:CGFloat,_ y:CGFloat,_ w:CGFloat,_ h:CGFloat,_ radius:CGFloat) {
+            let o=e(x,y);path.appendRoundedRect(r(o.0,o.1,w*1.4,h*1.4),xRadius:radius*1.4*scale,yRadius:radius*1.4*scale)
+        }
+        switch index {
+        case 30:circle(6,19,3);circle(18,9,7);lines([(4,17),(12,4.5)]);lines([(8.5,21),(23,12)])
+        case 31:circle(5.5,19.5,3);lines([(8,17),(12.5,12.5)]);lines([(10,12.5),(13,12.5),(13,15.5)]);circle(19,8,6.5)
+        case 32:circle(14,13,10);lines([(10,13),(18,13)]);lines([(14,9),(14,17)])
+        case 33:box(2.5,16.5,6,5,1);box(12,2.5,13.5,11,2.5);lines([(2.5,16.5),(12,2.5)]);lines([(8.5,21.5),(25.5,13.5)])
+        default:lines([(8,21.5),(9.5,14.5)]);circle(15,10,8.5)
+        }
     case 21:path.appendOval(in:r(10,10,19,19));poly([(26.5,26.5),(34,34)]);poly([(15,19.5),(24,19.5)]);poly([(19.5,15),(19.5,24)])
     default:return
     }
@@ -204,15 +219,18 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         return i
     }
     var magnifierPanelActive:Bool {tool=="magnifier" || (tool==nil && selectedMagnifier != nil)}
-    func magnifierCells(_ panel:CGRect)->[CGRect] {
-        let widths:[CGFloat]=[212,112,112,112]
-        let factor=min(1,max(40,panel.width-20)/widths.reduce(0,+))
-        var left=panel.minX+4,cells=[CGRect]()
-        for width in widths {
-            let w=max(10,(width*factor).rounded(.down))
-            cells.append(CGRect(x:left,y:panel.minY+4,width:w,height:panel.height-8));left+=w+4
-        }
-        return cells
+    /// The magnifier row, as on Windows: a "Style" label, five style buttons
+    /// drawn like toolbar buttons, then the zoom, zoom-label and shadow cells.
+    func magnifierPanel(_ panel:CGRect)->(label:CGRect,styles:[CGRect],options:[CGRect]) {
+        let label=CGRect(x:panel.minX+4,y:panel.minY,width:52,height:panel.height)
+        let styles=(0..<5).map{CGRect(x:label.maxX+CGFloat($0)*toolSize,y:panel.minY,width:toolSize,height:panel.height)}
+        let width=min(112,max(10,((panel.maxX-styles[4].maxX-24)/3).rounded(.down)))
+        let options=(0..<3).map{CGRect(x:styles[4].maxX+12+CGFloat($0)*(width+4),y:panel.minY+4,width:width,height:panel.height-8)}
+        return (label,styles,options)
+    }
+    func hoveredMagnifierStyle(_ l:Layout)->String? {
+        guard magnifierPanelActive,let panel=l.properties else{return nil}
+        return magnifierPanel(panel).styles.firstIndex{$0.contains(pointer)}.map{magnifierStyles[$0]}
     }
     func magnifierObject(_ start:CGPoint,_ end:CGPoint)->J {
         var o:J=["id":UUID().uuidString,"type":"magnifier","style":magnifierStyle,"scale":magnifierScale,
@@ -223,13 +241,13 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         o["lx"]=lens.x;o["ly"]=lens.y
         return o
     }
-    /// Index 0 style, 1 zoom, 2 zoom label, 3 shadow; applies to the selected magnifier too.
-    func changeMagnifier(_ index:Int) {
-        switch index {
-        case 0:magnifierStyle=magnifierStyles[((magnifierStyles.firstIndex(of:magnifierStyle) ?? 0)+1)%magnifierStyles.count]
-        case 1:magnifierScale=nextMagnifierScale(magnifierScale)
-        case 2:magnifierBadge.toggle()
-        default:magnifierShadow.toggle()
+    /// "style:<name>", "scale", "badge" or "shadow"; applies to the selected magnifier too.
+    func changeMagnifier(_ change:String) {
+        switch change {
+        case "scale":magnifierScale=nextMagnifierScale(magnifierScale)
+        case "badge":magnifierBadge.toggle()
+        case "shadow":magnifierShadow.toggle()
+        default:if change.hasPrefix("style:"){magnifierStyle=String(change.dropFirst(6))}
         }
         guard let i=selectedMagnifier else{needsDisplay=true;return}
         remember()
@@ -419,7 +437,9 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     override func mouseMoved(with event:NSEvent) {
         cursor=local(event);pointer=convert(event.locationInWindow,from:nil)
         if selection==nil {hoverWindow=windows.first{$0.contains(cursor)}}
-        (overControls(pointer) || longActive ? NSCursor.arrow : NSCursor.crosshair).set()
+        if overControls(pointer) || longActive {NSCursor.arrow.set()}
+        else if selection != nil && tool != "eraser" && objectUnderPointer(cursor) {NSCursor.openHand.set()}
+        else {NSCursor.crosshair.set()}
         needsDisplay=true
     }
     override func mouseDown(with event:NSEvent) {
@@ -441,7 +461,9 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 if paletteRect(l).contains(view){return}
             }
             if let panel=l.properties,panel.contains(view),magnifierPanelActive {
-                if let index=magnifierCells(panel).firstIndex(where:{$0.contains(view)}){changeMagnifier(index)}
+                let cells=magnifierPanel(panel)
+                if let index=cells.styles.firstIndex(where:{$0.contains(view)}){changeMagnifier("style:"+magnifierStyles[index])}
+                else if let index=cells.options.firstIndex(where:{$0.contains(view)}){changeMagnifier(["scale","badge","shadow"][index])}
                 needsDisplay=true;return
             }
             if let panel=l.properties,panel.contains(view) {
@@ -465,28 +487,12 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         }
         overlay.makeFirstResponder(self);dragging=true
         guard let r=selection else {dragMode="new";return}
+        // As on Windows, an annotation under the pointer is adjusted or moved
+        // whichever drawing tool is active; only empty space draws a new one.
+        if tool != "eraser" && beginObjectDrag() {needsDisplay=true;return}
         if tool==nil || tool=="eraser" {
-            if let i=selected,objects.indices.contains(i) {
-                let o=objects[i]
-                if str(o,"type")=="arrow" && distance(point(o,"cx","cy"),dragStart)<=9*scale {
-                    remember();startingObject=o;dragMode="control";return
-                }
-                if str(o,"type")=="magnifier" {
-                    if let hit=magnifierHandles(o).first(where:{distance($0.1,dragStart)<=9*scale}) {
-                        remember();startingObject=o;dragMode=hit.0;return
-                    }
-                }
-                handle=str(o,"type")=="magnifier" ? "" : handleAt(dragStart,objectBounds(o))
-                if !handle.isEmpty {remember();startingObject=o;dragMode="object-resize";return}
-            }
             selected=objects.indices.reversed().first{hitObject(objects[$0],dragStart,5*scale)}
             if tool=="eraser"{deleteAction(nil);dragging=false;return}
-            if let i=selected {
-                remember();startingObject=objects[i];dragMode="object"
-                if str(objects[i],"type")=="number"{numberSize=n(objects[i],"size",numberSize)}
-                if str(objects[i],"type")=="magnifier"{adoptMagnifier(objects[i])}
-                needsDisplay=true;return
-            }
             handle=handleAt(dragStart,r)
             dragMode = !handle.isEmpty ? "resize" : (r.contains(dragStart) ? "move" : "new")
             if dragMode=="new"{selection=nil;objects=[];selected=nil}
@@ -510,6 +516,43 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             draft=object;dragMode="draw"
         } else {dragging=false}
         needsDisplay=true
+    }
+    /// Starts adjusting the annotation under the pointer: a handle of the selected
+    /// annotation, a magnifier handle, or the body of any annotation.
+    func beginObjectDrag()->Bool {
+        if let i=selected,objects.indices.contains(i) {
+            let o=objects[i]
+            if str(o,"type")=="arrow" && distance(point(o,"cx","cy"),dragStart)<=9*scale {
+                remember();startingObject=o;dragMode="control";return true
+            }
+            if str(o,"type") != "magnifier" {
+                handle=handleAt(dragStart,objectBounds(o))
+                if !handle.isEmpty {remember();startingObject=o;dragMode="object-resize";return true}
+            }
+        }
+        for i in objects.indices.reversed() where str(objects[i],"type")=="magnifier" {
+            if let hit=magnifierHandles(objects[i]).first(where:{distance($0.1,dragStart)<=9*scale}) {
+                selected=i;adoptSelection(objects[i]);remember();startingObject=objects[i];dragMode=hit.0;return true
+            }
+        }
+        guard let i=objects.indices.reversed().first(where:{hitObject(objects[$0],dragStart,5*scale)}) else{return false}
+        selected=i;adoptSelection(objects[i]);remember();startingObject=objects[i];dragMode="object"
+        return true
+    }
+    /// Picks up the selected annotation's settings and, while a drawing tool is
+    /// active, switches to that annotation's tool as the Windows selector does.
+    func adoptSelection(_ o:J) {
+        let type=str(o,"type")
+        if type=="number"{numberSize=n(o,"size",numberSize)}
+        if type=="magnifier"{adoptMagnifier(o)}
+        if tool != nil {
+            let match=type=="number" ? (str(o,"shape")=="roundedRectangle" ? "rounded-number":"number") : type
+            if Self.tools.contains(match){tool=match}
+        }
+    }
+    func objectUnderPointer(_ p:CGPoint)->Bool {
+        if objects.contains(where:{str($0,"type")=="magnifier" && magnifierHandles($0).contains{distance($0.1,p)<=9*scale}}) {return true}
+        return objects.contains{hitObject($0,p,5*scale)}
     }
     override func mouseDragged(with event:NSEvent) {
         let p=local(event);cursor=p;pointer=convert(event.locationInWindow,from:nil)
@@ -766,6 +809,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             if let l=toolbarLayout() {
                 drawToolbar(l)
                 if colorTarget != nil{drawPalette(l)}
+                else if !dragging,let style=hoveredMagnifierStyle(l){drawHint("magnifier-style:"+style,l)}
                 else if !dragging,let button=hitToolbar(pointer,l){drawHint(button,l)}
             }
             drawEditHint()
@@ -920,15 +964,21 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     }
     /// Text #252525 on white (15.3:1) or hover #E0EDE6 (12.6:1), as on Windows.
     func drawMagnifierProperties(_ panel:CGRect) {
-        let texts=[t("樣式：","Style: ")+magnifierStyleLabel(magnifierStyle,english),
-            t("倍率：","Zoom: ")+formatMagnifierScale(magnifierScale),t("倍率標籤","Zoom label"),t("陰影","Shadow")]
+        let cells=magnifierPanel(panel)
         let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiInk]
-        for (index,cell) in magnifierCells(panel).enumerated() {
+        (t("樣式","Style") as NSString).draw(at:CGPoint(x:cells.label.minX+4,y:cells.label.midY-8),withAttributes:attrs)
+        for (index,cell) in cells.styles.enumerated() {
+            let chosen=magnifierStyles[index]==magnifierStyle
+            (chosen ? uiSelected : (cell.contains(pointer) ? uiHover:uiPaper)).setFill();cell.fill()
+            drawToolbarGlyph(30+index,cell,uiInk)
+        }
+        let texts=[t("倍率：","Zoom: ")+formatMagnifierScale(magnifierScale),t("倍率標籤","Zoom label"),t("陰影","Shadow")]
+        for (index,cell) in cells.options.enumerated() {
             rgb(0x767676).setFill();cell.fill()
             (cell.contains(pointer) ? uiHover:NSColor.white).setFill();cell.insetBy(dx:1,dy:1).fill()
             var textLeft=cell.minX+6
-            if index>=2 {
-                let on=index==2 ? magnifierBadge:magnifierShadow
+            if index>=1 {
+                let on=index==1 ? magnifierBadge:magnifierShadow
                 let box=CGRect(x:cell.minX+7,y:cell.midY-7,width:14,height:14)
                 rgb(0x767676).setFill();box.fill()
                 (on ? rgb(0x1d5fb4):NSColor.white).setFill();box.insetBy(dx:1,dy:1).fill()
@@ -972,6 +1022,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         case "number":return t("編號 · 點兩下物件可重編","Number · Double-click an object to edit")
         case "rounded-number":return t("圓角矩形編號 · 點兩下物件可重編","Rounded rectangle number · Double-click an object to edit")
         case "mosaic":return t("馬賽克","Mosaic")
+        case let style where style.hasPrefix("magnifier-style:"):return magnifierStyleLabel(String(style.dropFirst(16)),english)
         case "magnifier":return t("局部放大鏡 · 拖曳框選要放大的區域","Magnifier · Drag over the area to magnify")
         case "eraser":return t("橡皮擦","Eraser")
         case "color":return numberToolActive ? t("選擇編號背景色","Choose number background") : t("選擇顏色","Choose color")

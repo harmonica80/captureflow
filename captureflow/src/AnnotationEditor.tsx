@@ -804,7 +804,9 @@ export default function AnnotationEditor({
   }, [needsLensImage, loading, mosaicKey, imagePath, width, height]);
   useEffect(() => {
     const id = selectedId || hoveredId;
-    if (!id || !svgRef.current) {
+    // A magnifier's lens holds the whole picture clipped to the lens, and getBBox
+    // ignores clipping, so its frame comes from its geometry instead.
+    if (!id || !svgRef.current || objects.find((o) => o.id === id)?.type === "magnifier") {
       setVisualBounds(null);
       return;
     }
