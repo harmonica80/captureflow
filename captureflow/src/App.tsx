@@ -483,7 +483,7 @@ export default function App() {
   const repeatableHistory = history.filter((item) => item.selection);
   return (
     <main className={`app-shell workspace-shell theme-${theme}`}>
-      {navigator.platform.toLowerCase().includes("mac") && <p style={{color: "#ffffff", background: "#14261e", padding: "10px 12px"}}>Mac 完整功能測試版：首次使用請允許螢幕錄製；長截圖另需輔助使用權限。</p>}
+      {navigator.platform.toLowerCase().includes("mac") && <p style={{color: "#ffffff", background: "#14261e", padding: "10px 12px"}}>Mac 完整功能測試版：首次使用請允許螢幕錄製。</p>}
       <header className="app-header">
         <div>
           <span className="eyebrow">CAPTUREFLOW</span>
