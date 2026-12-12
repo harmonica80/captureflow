@@ -516,11 +516,13 @@ test("visible interface text meets 4.5:1 in light/dark normal, hover, selected, 
   await page.screenshot({ path: "../qa-artifacts/editor-dark-save-error.png", fullPage: true });
 });
 
-test("Mac exposes all displays and fonts, supports Command undo, and protects text inputs", async ({ page }) => {
+test("Mac matches the Windows screen buttons, exposes Mac fonts, supports Command undo, and protects text inputs", async ({ page }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "platform", { value: "MacIntel", configurable: true }));
   await page.reload();
-  await page.getByRole("button", { name: "全部螢幕", exact: true }).click();
-  await expect.poll(() => page.evaluate(() => (window as any).qa.calls.filter((c: any) => c.command === "capture_monitor").at(-1)?.args.deviceName)).toBe("virtual-desktop");
+  // The Mac-only "all displays" button was removed so both platforms show the same buttons.
+  await expect(page.getByRole("button", { name: "全部螢幕", exact: true })).toHaveCount(0);
+  await page.getByRole("button", { name: "螢幕 1", exact: true }).click();
+  await expect.poll(() => page.evaluate(() => (window as any).qa.calls.filter((c: any) => c.command === "capture_monitor").at(-1)?.args.deviceName)).toBe("DISPLAY1");
   await expect(page.locator(".annotation-editor")).toHaveAttribute("aria-busy", "false");
   await draw(page);
   await expect(page.locator("[data-object-id]")).toHaveCount(1);

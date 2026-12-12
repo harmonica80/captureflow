@@ -96,7 +96,8 @@ pub fn capture_virtual_desktop(app: &AppHandle) -> Result<DesktopSnapshot, Strin
     })
 }
 
-/// Captures one screen area in RGBA, in virtual-desktop coordinates.
+/// Captures one screen area in RGBA, in virtual-desktop coordinates (Windows long capture).
+#[cfg(windows)]
 pub(crate) fn capture_area(rect: RectInfo) -> Result<Vec<u8>, String> {
     platform::capture_area(rect)
 }
