@@ -295,8 +295,10 @@ impl MagnifierGeometry {
     }
 
     fn bounds(&self) -> RectInfo {
-        let left = (self.source_x - self.source_width / 2.0).min(self.lens_x - self.lens_width / 2.0);
-        let top = (self.source_y - self.source_height / 2.0).min(self.lens_y - self.lens_height / 2.0);
+        let left =
+            (self.source_x - self.source_width / 2.0).min(self.lens_x - self.lens_width / 2.0);
+        let top =
+            (self.source_y - self.source_height / 2.0).min(self.lens_y - self.lens_height / 2.0);
         let right =
             (self.source_x + self.source_width / 2.0).max(self.lens_x + self.lens_width / 2.0);
         let bottom =
@@ -319,7 +321,10 @@ impl MagnifierGeometry {
     }
 
     fn source_contains(&self, point: (i32, i32)) -> bool {
-        let (dx, dy) = (point.0 as f32 - self.source_x, point.1 as f32 - self.source_y);
+        let (dx, dy) = (
+            point.0 as f32 - self.source_x,
+            point.1 as f32 - self.source_y,
+        );
         dx.abs() <= self.source_width / 2.0 + 4.0 && dy.abs() <= self.source_height / 2.0 + 4.0
     }
 }
@@ -352,15 +357,22 @@ fn place_magnifier_lens(
     let (left, top) = (area.x as f32, area.y as f32);
     let (right, bottom) = ((area.x + area.width) as f32, (area.y + area.height) as f32);
     let fits = |(x, y): (f32, f32)| {
-        x - lw / 2.0 >= left && x + lw / 2.0 <= right && y - lh / 2.0 >= top && y + lh / 2.0 <= bottom
+        x - lw / 2.0 >= left
+            && x + lw / 2.0 <= right
+            && y - lh / 2.0 >= top
+            && y + lh / 2.0 <= bottom
     };
-    let (x, y) = candidates.iter().copied().find(|&c| fits(c)).unwrap_or_else(|| {
-        let (x, y) = candidates[0];
-        (
-            x.clamp(left + lw / 2.0, (right - lw / 2.0).max(left + lw / 2.0)),
-            y.clamp(top + lh / 2.0, (bottom - lh / 2.0).max(top + lh / 2.0)),
-        )
-    });
+    let (x, y) = candidates
+        .iter()
+        .copied()
+        .find(|&c| fits(c))
+        .unwrap_or_else(|| {
+            let (x, y) = candidates[0];
+            (
+                x.clamp(left + lw / 2.0, (right - lw / 2.0).max(left + lw / 2.0)),
+                y.clamp(top + lh / 2.0, (bottom - lh / 2.0).max(top + lh / 2.0)),
+            )
+        });
     (x.round() as i32, y.round() as i32)
 }
 
@@ -1101,11 +1113,23 @@ fn draw_magnifier(
             let offset = Transform::from_translate(0.0, step as f32 * 1.4 * unit);
             let paint = skia_alpha_paint(0, 12);
             pixmap.fill_path(path, &paint, FillRule::Winding, offset, None);
-            pixmap.stroke_path(path, &paint, &plain_stroke(step as f32 * 2.2 * unit), offset, None);
+            pixmap.stroke_path(
+                path,
+                &paint,
+                &plain_stroke(step as f32 * 2.2 * unit),
+                offset,
+                None,
+            );
         }
     };
     let draw_content = |pixmap: &mut PixmapMut<'_>| {
-        pixmap.fill_path(&lens_path, &skia_paint(0x00FF_FFFF), FillRule::Winding, identity, None);
+        pixmap.fill_path(
+            &lens_path,
+            &skia_paint(0x00FF_FFFF),
+            FillRule::Winding,
+            identity,
+            None,
+        );
         let (width, height) = (pixmap.width(), pixmap.height());
         if let Some(source) = tiny_skia::PixmapRef::from_bytes(base, width, height) {
             let transform = Transform::from_translate(lx, ly)
@@ -1135,7 +1159,13 @@ fn draw_magnifier(
             push_rounded_rectangle(&mut path, rect, height / 2.0);
         }
         if let Some(path) = path.finish() {
-            pixmap.fill_path(&path, &skia_paint(background), FillRule::Winding, identity, None);
+            pixmap.fill_path(
+                &path,
+                &skia_paint(background),
+                FillRule::Winding,
+                identity,
+                None,
+            );
         }
         draw_text_label(
             pixmap,
@@ -1152,7 +1182,13 @@ fn draw_magnifier(
         MagnifierStyle::Inplace => {
             draw_shadow(pixmap, &lens_path);
             draw_content(pixmap);
-            pixmap.stroke_path(&lens_path, &skia_paint(color), &plain_stroke(border + 1.0), identity, None);
+            pixmap.stroke_path(
+                &lens_path,
+                &skia_paint(color),
+                &plain_stroke(border + 1.0),
+                identity,
+                None,
+            );
             draw_badge(pixmap, lx, ly + lens_r - 4.0 * unit, MAGNIFIER_DARK_BADGE);
         }
         MagnifierStyle::Bubble => {
@@ -1164,10 +1200,19 @@ fn draw_magnifier(
             let tail_length = tdx.hypot(tdy).max(1.0);
             let (px, py) = (-tdy / tail_length, tdx / tail_length);
             let half = (lens_r * 0.24).max(10.0);
-            let (b1, b2) = ((lx + px * half, ly + py * half), (lx - px * half, ly - py * half));
+            let (b1, b2) = (
+                (lx + px * half, ly + py * half),
+                (lx - px * half, ly - py * half),
+            );
             let k = tail_length * 0.22;
-            let m1 = ((b1.0 + tip.0) / 2.0 + px * k * 0.35, (b1.1 + tip.1) / 2.0 + py * k * 0.35);
-            let m2 = ((b2.0 + tip.0) / 2.0 + px * k * 0.55, (b2.1 + tip.1) / 2.0 + py * k * 0.55);
+            let m1 = (
+                (b1.0 + tip.0) / 2.0 + px * k * 0.35,
+                (b1.1 + tip.1) / 2.0 + py * k * 0.35,
+            );
+            let m2 = (
+                (b2.0 + tip.0) / 2.0 + px * k * 0.55,
+                (b2.1 + tip.1) / 2.0 + py * k * 0.55,
+            );
             let mut tail = PathBuilder::new();
             tail.move_to(b1.0, b1.1);
             tail.quad_to(m1.0, m1.1, tip.0, tip.1);
@@ -1175,7 +1220,12 @@ fn draw_magnifier(
             tail.close();
             let Some(tail) = tail.finish() else { return };
             let mut dot = PathBuilder::new();
-            if let Some(rect) = SkRect::from_xywh(sx - border.max(3.0), sy - border.max(3.0), border.max(3.0) * 2.0, border.max(3.0) * 2.0) {
+            if let Some(rect) = SkRect::from_xywh(
+                sx - border.max(3.0),
+                sy - border.max(3.0),
+                border.max(3.0) * 2.0,
+                border.max(3.0) * 2.0,
+            ) {
                 dot.push_oval(rect);
             }
             if let Some(dot) = dot.finish() {
@@ -1185,12 +1235,30 @@ fn draw_magnifier(
             draw_shadow(pixmap, &lens_path);
             let band = 3.5 * unit;
             for path in [&tail, &lens_path] {
-                pixmap.stroke_path(path, &skia_paint(color), &plain_stroke((band + border) * 2.0), identity, None);
+                pixmap.stroke_path(
+                    path,
+                    &skia_paint(color),
+                    &plain_stroke((band + border) * 2.0),
+                    identity,
+                    None,
+                );
             }
             for path in [&tail, &lens_path] {
-                pixmap.stroke_path(path, &skia_paint(0x00FF_FFFF), &plain_stroke(band * 2.0), identity, None);
+                pixmap.stroke_path(
+                    path,
+                    &skia_paint(0x00FF_FFFF),
+                    &plain_stroke(band * 2.0),
+                    identity,
+                    None,
+                );
             }
-            pixmap.fill_path(&tail, &skia_paint(0x00FF_FFFF), FillRule::Winding, identity, None);
+            pixmap.fill_path(
+                &tail,
+                &skia_paint(0x00FF_FFFF),
+                FillRule::Winding,
+                identity,
+                None,
+            );
             draw_content(pixmap);
             draw_badge(pixmap, round_badge.0, round_badge.1, color);
         }
@@ -1200,13 +1268,25 @@ fn draw_magnifier(
                 marker.push_oval(rect);
             }
             if let Some(marker) = marker.finish() {
-                pixmap.stroke_path(&marker, &skia_paint(color), &plain_stroke(border), identity, None);
+                pixmap.stroke_path(
+                    &marker,
+                    &skia_paint(color),
+                    &plain_stroke(border),
+                    identity,
+                    None,
+                );
             }
             let (dx, dy) = (lx - sx, ly - sy);
             let length = dx.hypot(dy).max(1.0);
             let (ux, uy) = (dx / length, dy / length);
-            let start = (sx + ux * (src_r + 5.0 * unit), sy + uy * (src_r + 5.0 * unit));
-            let end = (lx - ux * (lens_r + 10.0 * unit), ly - uy * (lens_r + 10.0 * unit));
+            let start = (
+                sx + ux * (src_r + 5.0 * unit),
+                sy + uy * (src_r + 5.0 * unit),
+            );
+            let end = (
+                lx - ux * (lens_r + 10.0 * unit),
+                ly - uy * (lens_r + 10.0 * unit),
+            );
             let head = (border * 3.2).max(10.0);
             if (end.0 - start.0) * ux + (end.1 - start.1) * uy > head {
                 let base_point = (end.0 - ux * head, end.1 - uy * head);
@@ -1214,7 +1294,13 @@ fn draw_magnifier(
                 shaft.move_to(start.0, start.1);
                 shaft.line_to(base_point.0, base_point.1);
                 if let Some(shaft) = shaft.finish() {
-                    pixmap.stroke_path(&shaft, &skia_paint(color), &plain_stroke(border), identity, None);
+                    pixmap.stroke_path(
+                        &shaft,
+                        &skia_paint(color),
+                        &plain_stroke(border),
+                        identity,
+                        None,
+                    );
                 }
                 let spread = head * 0.6;
                 let mut tip = PathBuilder::new();
@@ -1228,8 +1314,20 @@ fn draw_magnifier(
             }
             draw_shadow(pixmap, &lens_path);
             draw_content(pixmap);
-            pixmap.stroke_path(&lens_path, &skia_paint(MAGNIFIER_RING), &plain_stroke(border + 4.0), identity, None);
-            pixmap.stroke_path(&lens_path, &skia_paint(MAGNIFIER_RING_EDGE), &plain_stroke(1.0), identity, None);
+            pixmap.stroke_path(
+                &lens_path,
+                &skia_paint(MAGNIFIER_RING),
+                &plain_stroke(border + 4.0),
+                identity,
+                None,
+            );
+            pixmap.stroke_path(
+                &lens_path,
+                &skia_paint(MAGNIFIER_RING_EDGE),
+                &plain_stroke(1.0),
+                identity,
+                None,
+            );
             draw_badge(pixmap, round_badge.0, round_badge.1, color);
         }
         MagnifierStyle::Cone | MagnifierStyle::Rectcone => {
@@ -1267,7 +1365,13 @@ fn draw_magnifier(
                     .map(|p| ((p.1 - sy) * dx - (p.0 - sx) * dy) / length)
                     .collect();
                 let pick = |better: fn(f32, f32) -> bool| {
-                    (0..4).fold(0, |best, i| if better(offsets[i], offsets[best]) { i } else { best })
+                    (0..4).fold(0, |best, i| {
+                        if better(offsets[i], offsets[best]) {
+                            i
+                        } else {
+                            best
+                        }
+                    })
                 };
                 for i in [pick(|x, y| x > y), pick(|x, y| x < y)] {
                     guides.move_to(a[i].0, a[i].1);
@@ -1278,14 +1382,32 @@ fn draw_magnifier(
                 }
             }
             if let Some(guides) = guides.finish() {
-                pixmap.stroke_path(&guides, &skia_alpha_paint(color, 191), &plain_stroke((border * 0.4).max(1.2)), identity, None);
+                pixmap.stroke_path(
+                    &guides,
+                    &skia_alpha_paint(color, 191),
+                    &plain_stroke((border * 0.4).max(1.2)),
+                    identity,
+                    None,
+                );
             }
             if let Some(marker) = marker.finish() {
-                pixmap.stroke_path(&marker, &skia_paint(color), &plain_stroke((border * 0.65).max(1.5)), identity, None);
+                pixmap.stroke_path(
+                    &marker,
+                    &skia_paint(color),
+                    &plain_stroke((border * 0.65).max(1.5)),
+                    identity,
+                    None,
+                );
             }
             draw_shadow(pixmap, &lens_path);
             draw_content(pixmap);
-            pixmap.stroke_path(&lens_path, &skia_paint(color), &plain_stroke(border), identity, None);
+            pixmap.stroke_path(
+                &lens_path,
+                &skia_paint(color),
+                &plain_stroke(border),
+                identity,
+                None,
+            );
             if round {
                 draw_badge(pixmap, round_badge.0, round_badge.1, color);
             } else {
@@ -1366,7 +1488,14 @@ fn draw_number_label(
     max_width: f32,
     ink: u32,
 ) {
-    draw_text_label(pixmap, center, &number.to_string(), font_size, max_width, ink);
+    draw_text_label(
+        pixmap,
+        center,
+        &number.to_string(),
+        font_size,
+        max_width,
+        ink,
+    );
 }
 
 /// Draws a short label centered on `center`, shrinking it to fit `max_width`.
@@ -1940,8 +2069,8 @@ fn path_string(path: PathBuf) -> String {
 #[cfg(windows)]
 mod platform {
     use super::{
-        apply_native_annotations, crop_rgba, curved_arrow_points, frame_difference, locate_frame,
-        format_magnifier_scale, next_magnifier_scale, number_ink, place_magnifier_lens,
+        apply_native_annotations, crop_rgba, curved_arrow_points, format_magnifier_scale,
+        frame_difference, locate_frame, next_magnifier_scale, number_ink, place_magnifier_lens,
         push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
         MagnifierGeometry, MagnifierStyle, NativeAnnotation, NumberShape, SelectedArea,
     };
@@ -1963,12 +2092,12 @@ mod platform {
                 Arc, BeginPaint, BitBlt, CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC,
                 CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush, DeleteDC, DeleteObject,
                 Ellipse, EndPaint, FillRect, GetStockObject, GetTextExtentPoint32W, InvalidateRect,
-                LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectObject, SetBkMode,
-                SetTextColor, SetWindowRgn, StretchDIBits, TextOutW, ANTIALIASED_QUALITY,
-                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, FONT_CHARSET,
-                FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HDC, HGDIOBJ,
-                NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF, SRCCOPY, SelectClipRgn,
-                TRANSPARENT,
+                LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectClipRgn, SelectObject,
+                SetBkMode, SetTextColor, SetWindowRgn, StretchDIBits, TextOutW,
+                ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
+                FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP,
+                HDC, HGDIOBJ, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF,
+                SRCCOPY, TRANSPARENT,
             },
             System::LibraryLoader::GetModuleHandleW,
             UI::{
@@ -4461,12 +4590,11 @@ mod platform {
         let columns = (monitor.width / TOOL_SIZE).clamp(1, count);
         let toolbar_width = columns * TOOL_SIZE;
         let toolbar_height = ((count + columns - 1) / columns) * TOOL_SIZE;
-        let show_properties =
-            state.long_capture.is_none()
-                && matches!(
-                    state.annotation_tool,
-                    Some(AnnotationTool::Text | AnnotationTool::Magnifier)
-                );
+        let show_properties = state.long_capture.is_none()
+            && matches!(
+                state.annotation_tool,
+                Some(AnnotationTool::Text | AnnotationTool::Magnifier)
+            );
         let total_height = toolbar_height + if show_properties { TOOL_SIZE } else { 0 };
         let right = monitor.x + monitor.width;
         let bottom = monitor.y + monitor.height;
@@ -5061,7 +5189,11 @@ mod platform {
             let (style, scale, badge, shadow) = state.magnifier_settings();
             let cells = magnifier_cells(panel);
             let texts = [
-                format!("{}{}", label("樣式：", "Style: "), style.label(state.english)),
+                format!(
+                    "{}{}",
+                    label("樣式：", "Style: "),
+                    style.label(state.english)
+                ),
                 format!(
                     "{}{}",
                     label("倍率：", "Zoom: "),
@@ -5830,15 +5962,12 @@ mod platform {
         bottom = bottom.min(selection.y + selection.height);
         // Mosaic averages complete blocks and a magnifier samples pixels elsewhere,
         // so their render must retain the surrounding pixels.
-        if !annotations
-            .iter()
-            .any(|annotation| {
-                matches!(
-                    annotation,
-                    NativeAnnotation::Mosaic { .. } | NativeAnnotation::Magnifier { .. }
-                )
-            })
-        {
+        if !annotations.iter().any(|annotation| {
+            matches!(
+                annotation,
+                NativeAnnotation::Mosaic { .. } | NativeAnnotation::Magnifier { .. }
+            )
+        }) {
             left = left.max(dirty.left);
             top = top.max(dirty.top);
             right = right.min(dirty.right);

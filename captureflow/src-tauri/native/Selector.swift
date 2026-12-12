@@ -70,6 +70,7 @@ func drawToolbarGlyph(_ index:Int,_ cell:CGRect,_ ink:NSColor,swatch:NSColor?=ni
     case 19:path.move(to:p(11,31));path.curve(to:p(30,18),controlPoint1:p(11,20),controlPoint2:p(19,15))
         poly([(30,18),(24,12)]);poly([(30,18),(23,24)])
     case 20:poly([(13,15),(31,15)]);poly([(18,15),(18,12),(26,12),(26,15)]);poly([(15,17),(17,32),(27,32),(29,17)]);poly([(22,20),(22,28)])
+    case 21:path.appendOval(in:r(10,10,19,19));poly([(26.5,26.5),(34,34)]);poly([(15,19.5),(24,19.5)]);poly([(19.5,15),(19.5,24)])
     default:return
     }
     ink.setStroke();path.stroke()
@@ -80,8 +81,8 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     override var acceptsFirstResponder:Bool {true}
     struct Layout {var bounds:CGRect;var properties:CGRect?;var monitor:CGRect;var columns:Int}
     static let allButtons=["capture","long","cancel","pin","rectangle","ellipse","line","pen","arrow","text",
-        "number","rounded-number","mosaic","eraser","color","thickness","style","undo","redo","delete"]
-    static let tools=["rectangle","ellipse","line","pen","arrow","text","number","rounded-number","mosaic","eraser"]
+        "number","rounded-number","mosaic","magnifier","eraser","color","thickness","style","undo","redo","delete"]
+    static let tools=["rectangle","ellipse","line","pen","arrow","text","number","rounded-number","mosaic","magnifier","eraser"]
     let request:J
     let desktop:CGRect
     let scale:CGFloat
@@ -105,6 +106,8 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var numberEdit:(index:Int,digits:String,replace:Bool)?
     var notice:String?
     var labelAutomatic=false
+    var magnifierStyle="cone",magnifierScale=2.0,magnifierBadge=true,magnifierShadow=true
+    var lensCache:(key:String,image:CGImage)?
     var english:Bool {b(request,"english")}
     var longActive:Bool {stitched != nil}
     var editingValue:Bool {textField != nil || numberEdit != nil}
@@ -166,7 +169,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         let r=points(selection),screen=monitor(for:r),count=toolbarButtons.count
         let columns=max(1,min(count,Int(screen.width/toolSize)))
         let width=CGFloat(columns)*toolSize,height=CGFloat((count+columns-1)/columns)*toolSize
-        let showProperties = !longActive && tool=="text"
+        let showProperties = !longActive && (tool=="text" || magnifierPanelActive)
         let total=height+(showProperties ? toolSize:0)
         let left=min(max(r.minX,screen.minX),max(screen.minX,screen.maxX-width))
         let below=max(r.maxY+12,screen.minY),above=r.minY-12-total
@@ -196,6 +199,63 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         (CGRect(x:cell.minX,y:cell.minY,width:cell.width/2,height:cell.height),CGRect(x:cell.midX,y:cell.minY,width:cell.width/2,height:cell.height))
     }
     var numberToolActive:Bool {tool=="number"||tool=="rounded-number"}
+    var selectedMagnifier:Int? {
+        guard let i=selected,objects.indices.contains(i),str(objects[i],"type")=="magnifier" else{return nil}
+        return i
+    }
+    var magnifierPanelActive:Bool {tool=="magnifier" || (tool==nil && selectedMagnifier != nil)}
+    func magnifierCells(_ panel:CGRect)->[CGRect] {
+        let widths:[CGFloat]=[212,112,112,112]
+        let factor=min(1,max(40,panel.width-20)/widths.reduce(0,+))
+        var left=panel.minX+4,cells=[CGRect]()
+        for width in widths {
+            let w=max(10,(width*factor).rounded(.down))
+            cells.append(CGRect(x:left,y:panel.minY+4,width:w,height:panel.height-8));left+=w+4
+        }
+        return cells
+    }
+    func magnifierObject(_ start:CGPoint,_ end:CGPoint)->J {
+        var o:J=["id":UUID().uuidString,"type":"magnifier","style":magnifierStyle,"scale":magnifierScale,
+            "badge":magnifierBadge,"shadow":magnifierShadow,"color":ink,"strokeWidth":min(32,size),
+            "sx":((start.x+end.x)/2).rounded(),"sy":((start.y+end.y)/2).rounded(),
+            "sw":max(8,abs(end.x-start.x)).rounded(),"sh":max(8,abs(end.y-start.y)).rounded()]
+        let lens=placeMagnifierLens(o,selection ?? CGRect(origin:.zero,size:desktop.size))
+        o["lx"]=lens.x;o["ly"]=lens.y
+        return o
+    }
+    /// Index 0 style, 1 zoom, 2 zoom label, 3 shadow; applies to the selected magnifier too.
+    func changeMagnifier(_ index:Int) {
+        switch index {
+        case 0:magnifierStyle=magnifierStyles[((magnifierStyles.firstIndex(of:magnifierStyle) ?? 0)+1)%magnifierStyles.count]
+        case 1:magnifierScale=nextMagnifierScale(magnifierScale)
+        case 2:magnifierBadge.toggle()
+        default:magnifierShadow.toggle()
+        }
+        guard let i=selectedMagnifier else{needsDisplay=true;return}
+        remember()
+        var o=objects[i]
+        let relocate=(str(o,"style")=="inplace") != (magnifierStyle=="inplace") || n(o,"scale",2) != magnifierScale
+        o.merge(["style":magnifierStyle,"scale":magnifierScale,"badge":magnifierBadge,"shadow":magnifierShadow]){_,v in v}
+        if relocate,let area=selection {let lens=placeMagnifierLens(o,area);o["lx"]=lens.x;o["ly"]=lens.y}
+        objects[i]=o;needsDisplay=true
+    }
+    func adoptMagnifier(_ o:J) {
+        magnifierStyle=str(o,"style",magnifierStyle);magnifierScale=n(o,"scale",magnifierScale)
+        magnifierBadge=o["badge"] as? Bool ?? true;magnifierShadow=o["shadow"] as? Bool ?? true
+    }
+    func magnifierHandles(_ o:J)->[(String,CGPoint)] {
+        let g=MagnifierShape(o),resize=CGPoint(x:g.lx+g.lw/2,y:g.ly+g.lh/2)
+        return g.style=="inplace" ? [("mag-resize",resize)] : [("mag-source",CGPoint(x:g.sx,y:g.sy)),("mag-resize",resize)]
+    }
+    /// The image a magnifier enlarges, with any mosaic applied; cached while the mosaics stay the same.
+    func lensBase()->CGImage {
+        let mosaics=objects.filter{str($0,"type")=="mosaic"}
+        if mosaics.isEmpty{return displayed}
+        let key=mosaics.map{"\(n($0,"x")),\(n($0,"y")),\(n($0,"width")),\(n($0,"height")),\(n($0,"blockSize"))"}.joined(separator:";")
+        if let cache=lensCache,cache.key==key{return cache.image}
+        let image=(try? composited(displayed,mosaics,0)) ?? displayed
+        lensCache=(key,image);return image
+    }
     func paletteRect(_ l:Layout)->CGRect {
         let width:CGFloat=122,height:CGFloat=colorTarget=="numberLabel" ? 84:58
         let colorCell=cell(l,Self.allButtons.firstIndex(of:"color")!)
@@ -270,6 +330,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         case "text":o["fontSize"]=max(8,min(160,n(o,"fontSize",fontSize)+Double(step*2)))
         case "number":o["size"]=max(18,min(96,n(o,"size",numberSize)+Double(step*2)))
         case "mosaic":let w=max(1,min(40,n(o,"strokeWidth",size)+Double(step)));o["strokeWidth"]=w;o["blockSize"]=max(4,w*4)
+        case "magnifier":o["strokeWidth"]=max(1,min(32,n(o,"strokeWidth",size)+Double(step)))
         default:o["strokeWidth"]=max(1,min(40,n(o,"strokeWidth",size)+Double(step)))
         }
         return o
@@ -379,6 +440,10 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 }
                 if paletteRect(l).contains(view){return}
             }
+            if let panel=l.properties,panel.contains(view),magnifierPanelActive {
+                if let index=magnifierCells(panel).firstIndex(where:{$0.contains(view)}){changeMagnifier(index)}
+                needsDisplay=true;return
+            }
             if let panel=l.properties,panel.contains(view) {
                 let (first,second)=propertyCells(panel),s=spinner(outlineSpinner(second))
                 if first.contains(view){colorTarget=colorTarget=="outline" ? nil:"outline"}
@@ -406,7 +471,12 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 if str(o,"type")=="arrow" && distance(point(o,"cx","cy"),dragStart)<=9*scale {
                     remember();startingObject=o;dragMode="control";return
                 }
-                handle=handleAt(dragStart,objectBounds(o))
+                if str(o,"type")=="magnifier" {
+                    if let hit=magnifierHandles(o).first(where:{distance($0.1,dragStart)<=9*scale}) {
+                        remember();startingObject=o;dragMode=hit.0;return
+                    }
+                }
+                handle=str(o,"type")=="magnifier" ? "" : handleAt(dragStart,objectBounds(o))
                 if !handle.isEmpty {remember();startingObject=o;dragMode="object-resize";return}
             }
             selected=objects.indices.reversed().first{hitObject(objects[$0],dragStart,5*scale)}
@@ -414,6 +484,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             if let i=selected {
                 remember();startingObject=objects[i];dragMode="object"
                 if str(objects[i],"type")=="number"{numberSize=n(objects[i],"size",numberSize)}
+                if str(objects[i],"type")=="magnifier"{adoptMagnifier(objects[i])}
                 needsDisplay=true;return
             }
             handle=handleAt(dragStart,r)
@@ -429,6 +500,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 object.merge(["x1":dragStart.x,"y1":dragStart.y,"x2":dragStart.x,"y2":dragStart.y,
                     "cx":dragStart.x,"cy":dragStart.y]){_,v in v}
             } else if tool=="pen"{object["points"]=[["x":dragStart.x,"y":dragStart.y]]}
+            else if tool=="magnifier"{object=magnifierObject(dragStart,dragStart)}
             else if numberToolActive {
                 object.merge(["type":"number","shape":tool=="number" ? "circle":"roundedRectangle","color":numberFill,
                     "x":dragStart.x,"y":dragStart.y,"size":numberSize,"number":numberValue,
@@ -451,7 +523,24 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 lastPoint=CGPoint(x:dragStart.x+dx,y:dragStart.y+dy)
             }
         case "resize":if let r=startingRect{selection=resized(r,handle,p)}
-        case "object":if let i=selected,let o=startingObject{objects[i]=moved(o,p.x-dragStart.x,p.y-dragStart.y)}
+        case "object":
+            if let i=selected,let o=startingObject {
+                if str(o,"type")=="magnifier" && str(o,"style") != "inplace" {
+                    // Dragging moves the callout lens; the magnified spot stays put.
+                    objects[i]["lx"]=n(o,"lx")+p.x-dragStart.x;objects[i]["ly"]=n(o,"ly")+p.y-dragStart.y
+                } else {objects[i]=moved(o,p.x-dragStart.x,p.y-dragStart.y)}
+            }
+        case "mag-source":
+            if let i=selected,let o=startingObject {
+                objects[i]["sx"]=p.x;objects[i]["sy"]=p.y
+                if str(o,"style")=="inplace"{objects[i]["lx"]=p.x;objects[i]["ly"]=p.y}
+            }
+        case "mag-resize":
+            if let i=selected,let o=startingObject {
+                let g=MagnifierShape(o)
+                let ratio=min(8,max(0.2,max(abs(p.x-g.lx)/max(1,g.lw/2),abs(p.y-g.ly)/max(1,g.lh/2))))
+                objects[i]["sw"]=min(4000,max(8,(g.sw*ratio).rounded()));objects[i]["sh"]=min(4000,max(8,(g.sh*ratio).rounded()))
+            }
         case "object-resize":
             if let i=selected,let o=startingObject{let r=objectBounds(o);objects[i]=transformObject(o,r,resized(r,handle,p))}
         case "control":if let i=selected{objects[i]["cx"]=p.x;objects[i]["cy"]=p.y}
@@ -463,6 +552,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                     o["width"]=abs(p.x-dragStart.x);o["height"]=abs(p.y-dragStart.y)
                 case "arrow","line":
                     o["x2"]=p.x;o["y2"]=p.y;o["cx"]=(p.x+dragStart.x)/2;o["cy"]=(p.y+dragStart.y)/2
+                case "magnifier":o=magnifierObject(dragStart,p)
                 case "pen":
                     var points=o["points"] as? [J] ?? []
                     if points.count<20000{points.append(["x":p.x,"y":p.y])};o["points"]=points
@@ -477,7 +567,10 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     override func mouseUp(with event:NSEvent) {
         let p=local(event)
         if dragMode=="new",distance(p,dragStart)<4*scale {selection=hoverWindow}
-        if let o=draft {remember();objects.append(o);draft=nil}
+        if let o=draft {
+            if str(o,"type") != "magnifier" || distance(p,dragStart)>3*scale {remember();objects.append(o)}
+            draft=nil
+        }
         if let r=selection,r.width<2||r.height<2{selection=nil}
         dragging=false;dragMode="";needsDisplay=true
     }
@@ -642,8 +735,10 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 NSGraphicsContext.saveGraphicsState()
                 NSBezierPath(roundedRect:local,xRadius:corner,yRadius:corner).addClip()
                 NSGraphicsContext.current?.cgContext.scaleBy(x:1/scale,y:1/scale)
-                for (i,object) in objects.enumerated() where !(textField != nil && i==textIndex){drawObject(object,displayed)}
-                if let object=draft{drawObject(object,displayed)}
+                for (i,object) in objects.enumerated() where !(textField != nil && i==textIndex) {
+                    drawObject(object,str(object,"type")=="magnifier" ? lensBase():displayed)
+                }
+                if let object=draft{drawObject(object,str(object,"type")=="magnifier" ? lensBase():displayed)}
                 NSGraphicsContext.restoreGraphicsState()
             }
             if longActive {
@@ -700,10 +795,18 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         guard let i=selected,objects.indices.contains(i),textField==nil else{return}
         let o=objects[i],b=points(objectBounds(o))
         NSColor.white.setStroke();NSBezierPath(rect:b).stroke()
-        for p in corners(b).values{NSColor.white.setFill();CGRect(x:p.x-3,y:p.y-3,width:6,height:6).fill()}
+        if str(o,"type") != "magnifier" {
+            for p in corners(b).values{NSColor.white.setFill();CGRect(x:p.x-3,y:p.y-3,width:6,height:6).fill()}
+        }
         if str(o,"type")=="arrow" {
             let p=point(o,"cx","cy");NSColor.white.setFill()
             NSBezierPath(ovalIn:CGRect(x:p.x/scale-5,y:p.y/scale-5,width:10,height:10)).fill()
+        }
+        if str(o,"type")=="magnifier" {
+            for (_,p) in magnifierHandles(o) {
+                let dot=NSBezierPath(ovalIn:CGRect(x:p.x/scale-6,y:p.y/scale-6,width:12,height:12))
+                NSColor.white.setFill();dot.fill();uiInk.setStroke();dot.lineWidth=1.5;dot.stroke()
+            }
         }
     }
     func drawRadiusButton(_ button:CGRect) {
@@ -728,7 +831,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     func drawToolbar(_ l:Layout) {
         uiPaper.setFill();l.bounds.fill()
         let glyphs:[String:Int]=["capture":10,"long":12,"cancel":11,"pin":13,"rectangle":0,"ellipse":1,"pen":2,"arrow":3,"text":4,
-            "number":5,"rounded-number":15,"mosaic":6,"eraser":7,"line":14,"color":8,"style":18,"undo":9,"redo":19,"delete":20]
+            "number":5,"rounded-number":15,"mosaic":6,"magnifier":21,"eraser":7,"line":14,"color":8,"style":18,"undo":9,"redo":19,"delete":20]
         for (index,button) in toolbarButtons.enumerated() {
             let c=cell(l,index)
             if button=="thickness"{drawSpinner(c,thicknessValue());continue}
@@ -804,6 +907,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     }
     func drawProperties(_ panel:CGRect) {
         rgb(0xf5f5f5).setFill();panel.fill()
+        if magnifierPanelActive {drawMagnifierProperties(panel);return}
         let (first,second)=propertyCells(panel)
         rgb(0x767676).setFill();first.fill()
         (colorTarget=="outline" ? uiSelected : (first.contains(pointer) ? uiHover:NSColor.white)).setFill();first.insetBy(dx:1,dy:1).fill()
@@ -813,6 +917,32 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         (t("外框色","Outline") as NSString).draw(at:CGPoint(x:first.minX+6,y:first.minY+8),withAttributes:attrs)
         (t("外框粗細","Outline width") as NSString).draw(at:CGPoint(x:second.minX+5,y:second.minY+8),withAttributes:attrs)
         drawSpinner(outlineSpinner(second),Int(outline))
+    }
+    /// Text #252525 on white (15.3:1) or hover #E0EDE6 (12.6:1), as on Windows.
+    func drawMagnifierProperties(_ panel:CGRect) {
+        let texts=[t("樣式：","Style: ")+magnifierStyleLabel(magnifierStyle,english),
+            t("倍率：","Zoom: ")+formatMagnifierScale(magnifierScale),t("倍率標籤","Zoom label"),t("陰影","Shadow")]
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13),.foregroundColor:uiInk]
+        for (index,cell) in magnifierCells(panel).enumerated() {
+            rgb(0x767676).setFill();cell.fill()
+            (cell.contains(pointer) ? uiHover:NSColor.white).setFill();cell.insetBy(dx:1,dy:1).fill()
+            var textLeft=cell.minX+6
+            if index>=2 {
+                let on=index==2 ? magnifierBadge:magnifierShadow
+                let box=CGRect(x:cell.minX+7,y:cell.midY-7,width:14,height:14)
+                rgb(0x767676).setFill();box.fill()
+                (on ? rgb(0x1d5fb4):NSColor.white).setFill();box.insetBy(dx:1,dy:1).fill()
+                if on {
+                    let check=NSBezierPath();check.lineWidth=2;NSColor.white.setStroke()
+                    check.move(to:CGPoint(x:box.minX+3,y:box.midY));check.line(to:CGPoint(x:box.minX+6,y:box.midY+3))
+                    check.line(to:CGPoint(x:box.maxX-3,y:box.midY-4));check.stroke()
+                }
+                textLeft=box.maxX+6
+            }
+            NSGraphicsContext.saveGraphicsState();NSBezierPath(rect:cell.insetBy(dx:1,dy:1)).addClip()
+            (texts[index] as NSString).draw(at:CGPoint(x:textLeft,y:cell.minY+8),withAttributes:attrs)
+            NSGraphicsContext.restoreGraphicsState()
+        }
     }
     func drawPalette(_ l:Layout) {
         let palette=paletteRect(l)
@@ -842,6 +972,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         case "number":return t("編號 · 點兩下物件可重編","Number · Double-click an object to edit")
         case "rounded-number":return t("圓角矩形編號 · 點兩下物件可重編","Rounded rectangle number · Double-click an object to edit")
         case "mosaic":return t("馬賽克","Mosaic")
+        case "magnifier":return t("局部放大鏡 · 拖曳框選要放大的區域","Magnifier · Drag over the area to magnify")
         case "eraser":return t("橡皮擦","Eraser")
         case "color":return numberToolActive ? t("選擇編號背景色","Choose number background") : t("選擇顏色","Choose color")
         case "numberLabel":return labelInk==nil ? t("編號文字色（自動）","Number text color (automatic)") : t("編號文字色","Number text color")

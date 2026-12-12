@@ -71,7 +71,7 @@ func renderingTests()throws->J {
     }
     try snapshot("native-selector.png")
     guard let layout=canvas.toolbarLayout() else {throw NativeError.message("self-test: toolbar layout missing")}
-    try check(layout.bounds.height==toolSize && layout.bounds.width==toolSize*20,"toolbar is one row of twenty 44 pt buttons")
+    try check(layout.bounds.height==toolSize && layout.bounds.width==toolSize*21,"toolbar is one row of twenty-one 44 pt buttons")
     try check(layout.monitor.contains(layout.bounds),"toolbar stays on its display")
     if let bitmap=canvas.bitmapImageRepForCachingDisplay(in:layout.bounds) {
         canvas.cacheDisplay(in:layout.bounds,to:bitmap)
@@ -109,6 +109,31 @@ func renderingTests()throws->J {
     try check(canvas.labelInk==nil,"number text colour can be automatic")
     canvas.press("text");try check(canvas.toolbarLayout()?.properties != nil,"text tool shows the outline row")
     canvas.press("text")
+    // Partial magnifier: drag over an area, a callout lens appears beside it.
+    canvas.press("magnifier");try check(canvas.tool=="magnifier","toolbar selects the magnifier")
+    try check(canvas.toolbarLayout()?.properties != nil,"magnifier tool shows its style row")
+    let beforeMagnifier=canvas.objects.count
+    canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:200,y:300)))
+    canvas.mouseDragged(with:event(.leftMouseDragged,CGPoint(x:240,y:340)))
+    canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:240,y:340)))
+    try check(canvas.objects.count==beforeMagnifier+1,"dragging with the magnifier adds a magnifier")
+    if let lens=canvas.objects.last,str(lens,"type")=="magnifier" {
+        let g=MagnifierShape(lens)
+        try check(g.sx==220 && g.sy==320 && g.sw==40 && g.scale==2,"magnifier source follows the dragged area")
+        try check(canvas.selection!.contains(g.lensRect),"lens is placed inside the selection")
+        try check(!g.lensRect.intersects(g.sourceRect),"lens sits beside the magnified area")
+        try check(hitObject(lens,CGPoint(x:g.lx,y:g.ly),2),"magnifier lens is hit-testable")
+        let shifted=moved(lens,-100,-80)
+        try check(n(shifted,"sx")==120 && n(shifted,"lx")==g.lx-100,"export shifts the source and lens together")
+        canvas.selected=canvas.objects.count-1
+        canvas.changeMagnifier(0);try check(str(canvas.objects.last!,"style")=="arrow","style cell cycles the selected magnifier")
+        canvas.changeMagnifier(1);try check(n(canvas.objects.last!,"scale")==3,"zoom cell cycles the selected magnifier")
+        try snapshot("native-magnifier.png")
+        canvas.selected=nil
+    } else {try check(false,"magnifier object created")}
+    let magnifierResult=try canvas.makeResult(false)
+    try check((magnifierResult["objects"] as? [J] ?? []).contains{str($0,"type")=="magnifier"},"magnifier is handed to the editor")
+    canvas.objects.removeLast();canvas.press("magnifier")
     canvas.radius=0;canvas.selected=nil
     let wheel=CGEvent(scrollWheelEvent2Source:nil,units:.line,wheelCount:1,wheel1:3,wheel2:0,wheel3:0)
     if let wheel=wheel,let scroll=NSEvent(cgEvent:wheel) {

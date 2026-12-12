@@ -24,6 +24,7 @@ func objectBounds(_ o:J)->CGRect {
     case "number":
         let h=n(o,"size",32),w=h*(str(o,"shape")=="roundedRectangle" ? 1.35 : 1)
         return CGRect(x:n(o,"x")-w/2,y:n(o,"y")-h/2,width:w,height:h)
+    case "magnifier":return MagnifierShape(o).bounds
     case "text":
         let size=n(o,"fontSize",32)
         let font=NSFont(name:str(o,"fontFamily","PingFang TC"),size:size) ?? NSFont.systemFont(ofSize:size)
@@ -62,6 +63,7 @@ func hitObject(_ o:J,_ p:CGPoint,_ tolerance:CGFloat)->Bool {
         let pts=type=="arrow" ? (0...48).map{curve(o,Double($0)/48)} : [point(o,"x1","y1"),point(o,"x2","y2")]
         return zip(pts,pts.dropFirst()).contains{segmentDistance(p,$0.0,$0.1)<=tolerance+n(o,"strokeWidth",3)*2}
     }
+    if type=="magnifier" {let g=MagnifierShape(o);return g.lensContains(p) || g.sourceContains(p)}
     let r=objectBounds(o)
     if type=="text" || type=="number" || type=="mosaic" {return r.insetBy(dx:-tolerance,dy:-tolerance).contains(p)}
     if type=="ellipse" {
@@ -75,7 +77,7 @@ func transformObject(_ object:J,_ old:CGRect,_ new:CGRect)->J {
     var o=object
     let sx=new.width/max(1,old.width),sy=new.height/max(1,old.height)
     func mapped(_ p:CGPoint)->CGPoint {CGPoint(x:new.minX+(p.x-old.minX)*sx,y:new.minY+(p.y-old.minY)*sy)}
-    for (x,y) in [("x","y"),("x1","y1"),("x2","y2"),("cx","cy")] {
+    for (x,y) in [("x","y"),("x1","y1"),("x2","y2"),("cx","cy"),("sx","sy"),("lx","ly")] {
         if o[x] != nil {let p=mapped(point(o,x,y));o[x]=p.x;o[y]=p.y}
     }
     if let pts=o["points"] as? [J] {o["points"]=pts.map{p->J in let v=mapped(point(p,"x","y"));return ["x":v.x,"y":v.y]}}
@@ -188,8 +190,16 @@ func drawObject(_ o:J,_ base:CGImage,_ origin:CGPoint = .zero) {
             image.draw(in:local.offsetBy(dx:origin.x,dy:origin.y),from:.zero,operation:.copy,fraction:1,respectFlipped:true,hints:nil)
             NSGraphicsContext.restoreGraphicsState()
         }
+    case "magnifier":drawMagnifierObject(o,base,origin)
     default:break
     }
+}
+/// The pixels a magnifier enlarges: the image with any mosaic already applied,
+/// so a magnifier never reveals what a mosaic hides.
+func magnifierSource(_ image:CGImage,_ objects:[J])->CGImage {
+    let mosaics=objects.filter{str($0,"type")=="mosaic"}
+    guard !mosaics.isEmpty,objects.contains(where:{str($0,"type")=="magnifier"}) else{return image}
+    return (try? composited(image,mosaics,0)) ?? image
 }
 func composited(_ image:CGImage,_ objects:[J],_ radius:CGFloat)throws->CGImage {
     let ctx=try context(image.width,image.height)
@@ -198,8 +208,183 @@ func composited(_ image:CGImage,_ objects:[J],_ radius:CGFloat)throws->CGImage {
     ctx.draw(image,in:bounds)
     ctx.translateBy(x:0,y:CGFloat(image.height));ctx.scaleBy(x:1,y:-1)
     NSGraphicsContext.saveGraphicsState();NSGraphicsContext.current=NSGraphicsContext(cgContext:ctx,flipped:true)
-    for object in objects{drawObject(object,image)}
+    let lensSource=magnifierSource(image,objects)
+    for object in objects{drawObject(object,str(object,"type")=="magnifier" ? lensSource:image)}
     NSGraphicsContext.restoreGraphicsState()
     guard let result=ctx.makeImage() else {throw NativeError.message("無法產生標註圖片。")}
     return result
+}
+// MARK: Partial magnifier (same geometry and styles as the Windows selector and the editor)
+let magnifierStyles=["cone","arrow","inplace","rectcone","bubble"]
+let magnifierScales:[Double]=[1.5,2,3,4]
+func magnifierStyleLabel(_ style:String,_ english:Bool)->String {
+    switch style {
+    case "arrow":return english ? "Circle + arrow" : "圓形＋箭頭"
+    case "inplace":return english ? "In-place lens" : "原地放大"
+    case "rectcone":return english ? "Rounded box + guide lines" : "圓角方框＋連接線"
+    case "bubble":return english ? "Circle callout" : "圓形對話框"
+    default:return english ? "Circle + guide lines" : "圓形＋連接線"
+    }
+}
+func formatMagnifierScale(_ scale:Double)->String {
+    abs(scale-scale.rounded())<0.01 ? "\(Int(scale.rounded()))×" : String(format:"%.1f×",scale)
+}
+func nextMagnifierScale(_ scale:Double)->Double {magnifierScales.first{$0>scale+0.01} ?? magnifierScales[0]}
+struct MagnifierShape {
+    let style:String
+    let sx,sy,sw,sh,lx,ly,lw,lh,scale:CGFloat
+    var round:Bool {style != "rectcone"}
+    init(_ o:J) {
+        style=str(o,"style","cone")
+        var w=CGFloat(max(8,n(o,"sw",80))),h=CGFloat(max(8,n(o,"sh",80)))
+        if style != "rectcone" {let d=max(w,h);w=d;h=d}
+        sx=CGFloat(n(o,"sx"));sy=CGFloat(n(o,"sy"));sw=w;sh=h;scale=CGFloat(max(1,n(o,"scale",2)))
+        if style=="inplace" {lx=sx;ly=sy} else {lx=CGFloat(n(o,"lx"));ly=CGFloat(n(o,"ly"))}
+        lw=w*scale;lh=h*scale
+    }
+    var sourceRect:CGRect {CGRect(x:sx-sw/2,y:sy-sh/2,width:sw,height:sh)}
+    var lensRect:CGRect {CGRect(x:lx-lw/2,y:ly-lh/2,width:lw,height:lh)}
+    var bounds:CGRect {sourceRect.union(lensRect)}
+    func lensContains(_ p:CGPoint)->Bool {
+        round ? hypot(p.x-lx,p.y-ly)<=lw/2+4 : lensRect.insetBy(dx:-4,dy:-4).contains(p)
+    }
+    func sourceContains(_ p:CGPoint)->Bool {sourceRect.insetBy(dx:-4,dy:-4).contains(p)}
+}
+/// Places the lens beside the magnified area, inside `area`.
+func placeMagnifierLens(_ o:J,_ area:CGRect)->CGPoint {
+    var probe=o;probe["lx"]=n(o,"sx");probe["ly"]=n(o,"sy")
+    let g=MagnifierShape(probe)
+    if g.style=="inplace"{return CGPoint(x:g.sx,y:g.sy)}
+    let gap=max(24,min(g.sw,g.sh)*0.4)
+    let dx=g.sw/2+g.lw/2+gap,dy=g.sh/2+g.lh/2+gap*0.5
+    let candidates=[CGPoint(x:g.sx+dx,y:g.sy-dy),CGPoint(x:g.sx-dx,y:g.sy-dy),CGPoint(x:g.sx+dx,y:g.sy+dy),
+        CGPoint(x:g.sx-dx,y:g.sy+dy),CGPoint(x:g.sx+dx,y:g.sy),CGPoint(x:g.sx-dx,y:g.sy)]
+    let fits={(c:CGPoint)->Bool in
+        c.x-g.lw/2>=area.minX && c.x+g.lw/2<=area.maxX && c.y-g.lh/2>=area.minY && c.y+g.lh/2<=area.maxY}
+    let chosen=candidates.first(where:fits) ?? CGPoint(
+        x:min(max(candidates[0].x,area.minX+g.lw/2),max(area.minX+g.lw/2,area.maxX-g.lw/2)),
+        y:min(max(candidates[0].y,area.minY+g.lh/2),max(area.minY+g.lh/2,area.maxY-g.lh/2)))
+    return CGPoint(x:chosen.x.rounded(),y:chosen.y.rounded())
+}
+func magnifierLensPath(_ g:MagnifierShape,_ unit:CGFloat)->NSBezierPath {
+    if g.round {return NSBezierPath(ovalIn:g.lensRect)}
+    let r=min(14*unit,g.lh/4)
+    return NSBezierPath(roundedRect:g.lensRect,xRadius:r,yRadius:r)
+}
+/// Draws a magnifier object. `base` holds the pixels under the annotations
+/// (with any mosaic applied) and `origin` is its position in object coordinates.
+func drawMagnifierObject(_ o:J,_ base:CGImage,_ origin:CGPoint) {
+    let g=MagnifierShape(o),ink=color(str(o,"color","#ff3b30")),inkHex=str(o,"color","#ff3b30")
+    let unit=max(1,min(g.lw,g.lh)/140),border=CGFloat(max(1,n(o,"strokeWidth",3)))
+    let lens=magnifierLensPath(g,unit),shadow=o["shadow"] as? Bool ?? true,badge=o["badge"] as? Bool ?? true
+    func stroke(_ path:NSBezierPath,_ c:NSColor,_ width:CGFloat) {
+        let copy=path.copy() as! NSBezierPath;copy.lineWidth=width;copy.lineCapStyle = .round;copy.lineJoinStyle = .round
+        c.setStroke();copy.stroke()
+    }
+    func fill(_ path:NSBezierPath,_ c:NSColor) {c.setFill();path.fill()}
+    func dropShadow(_ path:NSBezierPath) {
+        guard shadow else{return}
+        let tint=NSColor.black.withAlphaComponent(0.047)
+        for step in 1...5 {
+            let copy=path.copy() as! NSBezierPath
+            copy.transform(using:AffineTransform(translationByX:0,byY:CGFloat(step)*1.4*unit))
+            fill(copy,tint);stroke(copy,tint,CGFloat(step)*2.2*unit)
+        }
+    }
+    func content() {
+        fill(lens,.white)
+        let local=g.sourceRect.offsetBy(dx:-origin.x,dy:-origin.y)
+        let visible=local.intersection(CGRect(x:0,y:0,width:base.width,height:base.height))
+        guard !visible.isNull,visible.width>0,visible.height>0,let crop=base.cropping(to:visible) else{return}
+        let dest=CGRect(x:g.lensRect.minX+(visible.minX-local.minX)*g.scale,y:g.lensRect.minY+(visible.minY-local.minY)*g.scale,
+            width:visible.width*g.scale,height:visible.height*g.scale)
+        NSGraphicsContext.saveGraphicsState()
+        lens.addClip();NSGraphicsContext.current?.imageInterpolation = .high
+        NSImage(cgImage:crop,size:visible.size).draw(in:dest,from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:nil)
+        NSGraphicsContext.restoreGraphicsState()
+    }
+    func drawBadge(_ center:CGPoint,_ background:String) {
+        guard badge else{return}
+        let label=formatMagnifierScale(Double(g.scale))
+        let height=22*unit,width=(12+8*CGFloat(label.count))*unit
+        let pill=CGRect(x:center.x-width/2,y:center.y-height/2,width:width,height:height)
+        fill(NSBezierPath(roundedRect:pill,xRadius:height/2,yRadius:height/2),color(background))
+        let attrs:[NSAttributedString.Key:Any]=[.font:NSFont.systemFont(ofSize:13*unit,weight:.bold),
+            .foregroundColor:color(numberInk(nil,background))]
+        let size=(label as NSString).size(withAttributes:attrs)
+        (label as NSString).draw(at:CGPoint(x:center.x-size.width/2,y:center.y-size.height/2),withAttributes:attrs)
+    }
+    let srcR=g.sw/2,lensR=g.lw/2
+    let roundBadge=CGPoint(x:g.lx+lensR*0.62,y:g.ly-lensR*0.86)
+    switch g.style {
+    case "inplace":
+        dropShadow(lens);content();stroke(lens,ink,border+1)
+        drawBadge(CGPoint(x:g.lx,y:g.ly+lensR-4*unit),"#111827")
+    case "bubble":
+        let dx=g.lx-g.sx,dy=g.ly-g.sy,length=max(1,hypot(dx,dy)),reach=min(srcR,length)
+        let tip=CGPoint(x:g.sx+dx/length*reach,y:g.sy+dy/length*reach)
+        let tdx=tip.x-g.lx,tdy=tip.y-g.ly,tailLength=max(1,hypot(tdx,tdy))
+        let px = -tdy/tailLength,py=tdx/tailLength,half=max(10,lensR*0.24)
+        let b1=CGPoint(x:g.lx+px*half,y:g.ly+py*half),b2=CGPoint(x:g.lx-px*half,y:g.ly-py*half),k=tailLength*0.22
+        let m1=CGPoint(x:(b1.x+tip.x)/2+px*k*0.35,y:(b1.y+tip.y)/2+py*k*0.35)
+        let m2=CGPoint(x:(b2.x+tip.x)/2+px*k*0.55,y:(b2.y+tip.y)/2+py*k*0.55)
+        func quad(_ path:NSBezierPath,_ c:CGPoint,_ end:CGPoint) {
+            let start=path.currentPoint
+            path.curve(to:end,controlPoint1:CGPoint(x:start.x+2*(c.x-start.x)/3,y:start.y+2*(c.y-start.y)/3),
+                controlPoint2:CGPoint(x:end.x+2*(c.x-end.x)/3,y:end.y+2*(c.y-end.y)/3))
+        }
+        let tail=NSBezierPath();tail.move(to:b1);quad(tail,m1,tip);quad(tail,m2,b2);tail.close()
+        let dot=max(3,border)
+        fill(NSBezierPath(ovalIn:CGRect(x:g.sx-dot,y:g.sy-dot,width:dot*2,height:dot*2)),ink)
+        dropShadow(tail);dropShadow(lens)
+        let band=3.5*unit
+        for path in [tail,lens]{stroke(path,ink,(band+border)*2)}
+        for path in [tail,lens]{stroke(path,.white,band*2)}
+        fill(tail,.white);content();drawBadge(roundBadge,inkHex)
+    case "arrow":
+        stroke(NSBezierPath(ovalIn:CGRect(x:g.sx-srcR,y:g.sy-srcR,width:g.sw,height:g.sw)),ink,border)
+        let dx=g.lx-g.sx,dy=g.ly-g.sy,length=max(1,hypot(dx,dy)),ux=dx/length,uy=dy/length
+        let start=CGPoint(x:g.sx+ux*(srcR+5*unit),y:g.sy+uy*(srcR+5*unit))
+        let end=CGPoint(x:g.lx-ux*(lensR+10*unit),y:g.ly-uy*(lensR+10*unit))
+        let head=max(10,border*3.2)
+        if (end.x-start.x)*ux+(end.y-start.y)*uy>head {
+            let basePoint=CGPoint(x:end.x-ux*head,y:end.y-uy*head),spread=head*0.6
+            let shaft=NSBezierPath();shaft.move(to:start);shaft.line(to:basePoint);stroke(shaft,ink,border)
+            let arrowTip=NSBezierPath();arrowTip.move(to:end)
+            arrowTip.line(to:CGPoint(x:basePoint.x-uy*spread,y:basePoint.y+ux*spread))
+            arrowTip.line(to:CGPoint(x:basePoint.x+uy*spread,y:basePoint.y-ux*spread));arrowTip.close();fill(arrowTip,ink)
+        }
+        dropShadow(lens);content()
+        stroke(lens,color("#d1d5db"),border+4);stroke(lens,color("#6b7280"),1)
+        drawBadge(roundBadge,inkHex)
+    default:
+        let guides=NSBezierPath(),marker:NSBezierPath
+        if g.round {
+            let dx=g.lx-g.sx,dy=g.ly-g.sy,d=hypot(dx,dy)
+            if d>abs(lensR-srcR)+0.5 {
+                let angle=atan2(dy,dx),spread=acos((srcR-lensR)/d)
+                for sign:CGFloat in [1,-1] {
+                    let t=angle+sign*spread
+                    guides.move(to:CGPoint(x:g.sx+srcR*cos(t),y:g.sy+srcR*sin(t)))
+                    guides.line(to:CGPoint(x:g.lx+lensR*cos(t),y:g.ly+lensR*sin(t)))
+                }
+            }
+            marker=NSBezierPath(ovalIn:CGRect(x:g.sx-srcR,y:g.sy-srcR,width:g.sw,height:g.sw))
+        } else {
+            func corners(_ r:CGRect)->[CGPoint] {
+                [CGPoint(x:r.minX,y:r.minY),CGPoint(x:r.maxX,y:r.minY),CGPoint(x:r.maxX,y:r.maxY),CGPoint(x:r.minX,y:r.maxY)]
+            }
+            let a=corners(g.sourceRect),c=corners(g.lensRect)
+            let dx=g.lx-g.sx,dy=g.ly-g.sy,length=max(1,hypot(dx,dy))
+            let offsets=a.map{(($0.y-g.sy)*dx-($0.x-g.sx)*dy)/length}
+            let high=offsets.indices.max{offsets[$0]<offsets[$1]} ?? 0,low=offsets.indices.min{offsets[$0]<offsets[$1]} ?? 0
+            for i in [high,low] {guides.move(to:a[i]);guides.line(to:c[i])}
+            let r=min(5*unit,g.sh/4)
+            marker=NSBezierPath(roundedRect:g.sourceRect,xRadius:r,yRadius:r)
+        }
+        stroke(guides,ink.withAlphaComponent(0.75),max(1.2,border*0.4))
+        stroke(marker,ink,max(1.5,border*0.65))
+        dropShadow(lens);content();stroke(lens,ink,border)
+        drawBadge(g.round ? roundBadge : CGPoint(x:g.lx+g.lw/2-22*unit,y:g.ly-g.lh/2),inkHex)
+    }
 }
