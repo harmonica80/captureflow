@@ -147,6 +147,221 @@ enum NativeAnnotation {
         #[serde(default = "default_text_outline_width")]
         outline_width: i32,
     },
+    /// Partial magnifier: a lens showing the area around `source_*` enlarged by `scale`.
+    /// The source is a center and size; round styles use a circle of the larger side.
+    Magnifier {
+        style: MagnifierStyle,
+        source_x: i32,
+        source_y: i32,
+        source_width: i32,
+        source_height: i32,
+        lens_x: i32,
+        lens_y: i32,
+        scale: f32,
+        badge: bool,
+        shadow: bool,
+        stroke_width: i32,
+        color: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, PartialEq, Serialize)]
+#[serde(rename_all = "camelCase")]
+enum MagnifierStyle {
+    #[default]
+    Cone,
+    Arrow,
+    Inplace,
+    Rectcone,
+    Bubble,
+}
+
+const MAGNIFIER_SCALES: [f32; 4] = [1.5, 2.0, 3.0, 4.0];
+
+impl MagnifierStyle {
+    fn is_round(self) -> bool {
+        self != Self::Rectcone
+    }
+
+    fn next(self) -> Self {
+        match self {
+            Self::Cone => Self::Arrow,
+            Self::Arrow => Self::Inplace,
+            Self::Inplace => Self::Rectcone,
+            Self::Rectcone => Self::Bubble,
+            Self::Bubble => Self::Cone,
+        }
+    }
+
+    fn label(self, english: bool) -> &'static str {
+        match (self, english) {
+            (Self::Cone, false) => "圓形＋連接線",
+            (Self::Arrow, false) => "圓形＋箭頭",
+            (Self::Inplace, false) => "原地放大",
+            (Self::Rectcone, false) => "圓角方框＋連接線",
+            (Self::Bubble, false) => "圓形對話框",
+            (Self::Cone, true) => "Circle + guide lines",
+            (Self::Arrow, true) => "Circle + arrow",
+            (Self::Inplace, true) => "In-place lens",
+            (Self::Rectcone, true) => "Rounded box + guide lines",
+            (Self::Bubble, true) => "Circle callout",
+        }
+    }
+}
+
+fn next_magnifier_scale(scale: f32) -> f32 {
+    MAGNIFIER_SCALES
+        .iter()
+        .copied()
+        .find(|candidate| *candidate > scale + 0.01)
+        .unwrap_or(MAGNIFIER_SCALES[0])
+}
+
+fn format_magnifier_scale(scale: f32) -> String {
+    if (scale - scale.round()).abs() < 0.01 {
+        format!("{}×", scale.round() as i32)
+    } else {
+        format!("{scale:.1}×")
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MagnifierGeometry {
+    style: MagnifierStyle,
+    source_x: f32,
+    source_y: f32,
+    source_width: f32,
+    source_height: f32,
+    lens_x: f32,
+    lens_y: f32,
+    lens_width: f32,
+    lens_height: f32,
+}
+
+impl MagnifierGeometry {
+    fn new(
+        style: MagnifierStyle,
+        source: (i32, i32, i32, i32),
+        lens: (i32, i32),
+        scale: f32,
+    ) -> Self {
+        let (sx, sy, sw, sh) = source;
+        let (sw, sh) = (sw.max(8) as f32, sh.max(8) as f32);
+        let (sw, sh) = if style.is_round() {
+            (sw.max(sh), sw.max(sh))
+        } else {
+            (sw, sh)
+        };
+        let (lens_x, lens_y) = if style == MagnifierStyle::Inplace {
+            (sx, sy)
+        } else {
+            lens
+        };
+        Self {
+            style,
+            source_x: sx as f32,
+            source_y: sy as f32,
+            source_width: sw,
+            source_height: sh,
+            lens_x: lens_x as f32,
+            lens_y: lens_y as f32,
+            lens_width: sw * scale,
+            lens_height: sh * scale,
+        }
+    }
+
+    fn of(annotation: NativeAnnotation) -> Option<Self> {
+        if let NativeAnnotation::Magnifier {
+            style,
+            source_x,
+            source_y,
+            source_width,
+            source_height,
+            lens_x,
+            lens_y,
+            scale,
+            ..
+        } = annotation
+        {
+            Some(Self::new(
+                style,
+                (source_x, source_y, source_width, source_height),
+                (lens_x, lens_y),
+                scale,
+            ))
+        } else {
+            None
+        }
+    }
+
+    fn bounds(&self) -> RectInfo {
+        let left = (self.source_x - self.source_width / 2.0).min(self.lens_x - self.lens_width / 2.0);
+        let top = (self.source_y - self.source_height / 2.0).min(self.lens_y - self.lens_height / 2.0);
+        let right =
+            (self.source_x + self.source_width / 2.0).max(self.lens_x + self.lens_width / 2.0);
+        let bottom =
+            (self.source_y + self.source_height / 2.0).max(self.lens_y + self.lens_height / 2.0);
+        RectInfo {
+            x: left.floor() as i32,
+            y: top.floor() as i32,
+            width: (right - left).ceil() as i32,
+            height: (bottom - top).ceil() as i32,
+        }
+    }
+
+    fn lens_contains(&self, point: (i32, i32)) -> bool {
+        let (dx, dy) = (point.0 as f32 - self.lens_x, point.1 as f32 - self.lens_y);
+        if self.style.is_round() {
+            dx.hypot(dy) <= self.lens_width / 2.0 + 4.0
+        } else {
+            dx.abs() <= self.lens_width / 2.0 + 4.0 && dy.abs() <= self.lens_height / 2.0 + 4.0
+        }
+    }
+
+    fn source_contains(&self, point: (i32, i32)) -> bool {
+        let (dx, dy) = (point.0 as f32 - self.source_x, point.1 as f32 - self.source_y);
+        dx.abs() <= self.source_width / 2.0 + 4.0 && dy.abs() <= self.source_height / 2.0 + 4.0
+    }
+}
+
+/// Places the lens beside the magnified area, inside `area`.
+fn place_magnifier_lens(
+    style: MagnifierStyle,
+    source: (i32, i32, i32, i32),
+    scale: f32,
+    area: RectInfo,
+) -> (i32, i32) {
+    let geometry = MagnifierGeometry::new(style, source, (source.0, source.1), scale);
+    if style == MagnifierStyle::Inplace {
+        return (source.0, source.1);
+    }
+    let (sx, sy) = (geometry.source_x, geometry.source_y);
+    let (sw, sh) = (geometry.source_width, geometry.source_height);
+    let (lw, lh) = (geometry.lens_width, geometry.lens_height);
+    let gap = (sw.min(sh) * 0.4).max(24.0);
+    let dx = sw / 2.0 + lw / 2.0 + gap;
+    let dy = sh / 2.0 + lh / 2.0 + gap * 0.5;
+    let candidates = [
+        (sx + dx, sy - dy),
+        (sx - dx, sy - dy),
+        (sx + dx, sy + dy),
+        (sx - dx, sy + dy),
+        (sx + dx, sy),
+        (sx - dx, sy),
+    ];
+    let (left, top) = (area.x as f32, area.y as f32);
+    let (right, bottom) = ((area.x + area.width) as f32, (area.y + area.height) as f32);
+    let fits = |(x, y): (f32, f32)| {
+        x - lw / 2.0 >= left && x + lw / 2.0 <= right && y - lh / 2.0 >= top && y + lh / 2.0 <= bottom
+    };
+    let (x, y) = candidates.iter().copied().find(|&c| fits(c)).unwrap_or_else(|| {
+        let (x, y) = candidates[0];
+        (
+            x.clamp(left + lw / 2.0, (right - lw / 2.0).max(left + lw / 2.0)),
+            y.clamp(top + lh / 2.0, (bottom - lh / 2.0).max(top + lh / 2.0)),
+        )
+    });
+    (x.round() as i32, y.round() as i32)
 }
 
 fn default_text_outline_width() -> i32 {
@@ -573,12 +788,24 @@ fn apply_native_annotations(
     };
     let is_mosaic =
         |annotation: &&NativeAnnotation| matches!(annotation, NativeAnnotation::Mosaic { .. });
+    let has_magnifier = annotations
+        .iter()
+        .any(|annotation| matches!(annotation, NativeAnnotation::Magnifier { .. }));
+    // Lenses show the picture after mosaics, before other annotations, like the editor.
+    let mut lens_source: Option<Vec<u8>> = None;
     for annotation in annotations.iter().filter(is_mosaic).chain(
         annotations
             .iter()
             .filter(|annotation| !is_mosaic(annotation)),
     ) {
+        if has_magnifier && lens_source.is_none() && !is_mosaic(&annotation) {
+            lens_source = Some(pixmap.as_ref().data().to_vec());
+        }
         match *annotation {
+            NativeAnnotation::Magnifier { .. } => {
+                let base = lens_source.get_or_insert_with(|| pixmap.as_ref().data().to_vec());
+                draw_magnifier(&mut pixmap, base, *annotation, (selection.x, selection.y));
+            }
             NativeAnnotation::Rectangle {
                 start_x,
                 start_y,
@@ -802,6 +1029,272 @@ fn apply_native_annotations(
     }
 }
 
+fn skia_alpha_paint(color: u32, alpha: u8) -> Paint<'static> {
+    let mut paint = skia_paint(color);
+    let rgba = colorref_to_rgba(color);
+    paint.set_color_rgba8(rgba[0], rgba[1], rgba[2], alpha);
+    paint
+}
+
+fn plain_stroke(width: f32) -> Stroke {
+    Stroke {
+        width: width.max(0.5),
+        line_cap: tiny_skia::LineCap::Round,
+        line_join: tiny_skia::LineJoin::Round,
+        ..Default::default()
+    }
+}
+
+const MAGNIFIER_RING: u32 = 0x00DB_D5D1; // #D1D5DB
+const MAGNIFIER_RING_EDGE: u32 = 0x0080_726B; // #6B7280
+const MAGNIFIER_DARK_BADGE: u32 = 0x0027_1811; // #111827
+
+/// Draws a partial magnifier. `base` is the picture (RGBA, same size as `pixmap`)
+/// that the lens enlarges; `origin` converts screen coordinates into pixmap coordinates.
+fn draw_magnifier(
+    pixmap: &mut PixmapMut<'_>,
+    base: &[u8],
+    annotation: NativeAnnotation,
+    origin: (i32, i32),
+) {
+    let NativeAnnotation::Magnifier {
+        scale,
+        badge,
+        shadow,
+        stroke_width,
+        color,
+        ..
+    } = annotation
+    else {
+        return;
+    };
+    let Some(g) = MagnifierGeometry::of(annotation) else {
+        return;
+    };
+    let (ox, oy) = (origin.0 as f32, origin.1 as f32);
+    let (sx, sy) = (g.source_x - ox, g.source_y - oy);
+    let (lx, ly) = (g.lens_x - ox, g.lens_y - oy);
+    let (sw, sh, lw, lh) = (g.source_width, g.source_height, g.lens_width, g.lens_height);
+    let round = g.style.is_round();
+    let unit = (lw.min(lh) / 140.0).max(1.0);
+    let border = stroke_width.max(1) as f32;
+    let identity = Transform::identity();
+    let lens_path = {
+        let mut path = PathBuilder::new();
+        if round {
+            if let Some(rect) = SkRect::from_xywh(lx - lw / 2.0, ly - lh / 2.0, lw, lh) {
+                path.push_oval(rect);
+            }
+        } else if let Some(rect) = SkRect::from_xywh(lx - lw / 2.0, ly - lh / 2.0, lw, lh) {
+            push_rounded_rectangle(&mut path, rect, (14.0 * unit).min(lh / 4.0));
+        }
+        path.finish()
+    };
+    let Some(lens_path) = lens_path else {
+        return;
+    };
+    let draw_shadow = |pixmap: &mut PixmapMut<'_>, path: &tiny_skia::Path| {
+        if !shadow {
+            return;
+        }
+        for step in 1..=5 {
+            let offset = Transform::from_translate(0.0, step as f32 * 1.4 * unit);
+            let paint = skia_alpha_paint(0, 12);
+            pixmap.fill_path(path, &paint, FillRule::Winding, offset, None);
+            pixmap.stroke_path(path, &paint, &plain_stroke(step as f32 * 2.2 * unit), offset, None);
+        }
+    };
+    let draw_content = |pixmap: &mut PixmapMut<'_>| {
+        pixmap.fill_path(&lens_path, &skia_paint(0x00FF_FFFF), FillRule::Winding, identity, None);
+        let (width, height) = (pixmap.width(), pixmap.height());
+        if let Some(source) = tiny_skia::PixmapRef::from_bytes(base, width, height) {
+            let transform = Transform::from_translate(lx, ly)
+                .pre_scale(scale, scale)
+                .pre_translate(-sx, -sy);
+            let mut paint = Paint::default();
+            paint.anti_alias = true;
+            paint.shader = tiny_skia::Pattern::new(
+                source,
+                tiny_skia::SpreadMode::Pad,
+                tiny_skia::FilterQuality::Bilinear,
+                1.0,
+                transform,
+            );
+            pixmap.fill_path(&lens_path, &paint, FillRule::Winding, identity, None);
+        }
+    };
+    let draw_badge = |pixmap: &mut PixmapMut<'_>, x: f32, y: f32, background: u32| {
+        if !badge {
+            return;
+        }
+        let label = format_magnifier_scale(scale);
+        let height = 22.0 * unit;
+        let width = (12.0 + 8.0 * label.chars().count() as f32) * unit;
+        let mut path = PathBuilder::new();
+        if let Some(rect) = SkRect::from_xywh(x - width / 2.0, y - height / 2.0, width, height) {
+            push_rounded_rectangle(&mut path, rect, height / 2.0);
+        }
+        if let Some(path) = path.finish() {
+            pixmap.fill_path(&path, &skia_paint(background), FillRule::Winding, identity, None);
+        }
+        draw_text_label(
+            pixmap,
+            (x.round() as i32, y.round() as i32),
+            &label,
+            13.0 * unit,
+            width - 6.0 * unit,
+            number_ink(None, background),
+        );
+    };
+    let (src_r, lens_r) = (sw / 2.0, lw / 2.0);
+    let round_badge = (lx + lens_r * 0.62, ly - lens_r * 0.86);
+    match g.style {
+        MagnifierStyle::Inplace => {
+            draw_shadow(pixmap, &lens_path);
+            draw_content(pixmap);
+            pixmap.stroke_path(&lens_path, &skia_paint(color), &plain_stroke(border + 1.0), identity, None);
+            draw_badge(pixmap, lx, ly + lens_r - 4.0 * unit, MAGNIFIER_DARK_BADGE);
+        }
+        MagnifierStyle::Bubble => {
+            let (dx, dy) = (lx - sx, ly - sy);
+            let length = dx.hypot(dy).max(1.0);
+            let reach = src_r.min(length);
+            let tip = (sx + dx / length * reach, sy + dy / length * reach);
+            let (tdx, tdy) = (tip.0 - lx, tip.1 - ly);
+            let tail_length = tdx.hypot(tdy).max(1.0);
+            let (px, py) = (-tdy / tail_length, tdx / tail_length);
+            let half = (lens_r * 0.24).max(10.0);
+            let (b1, b2) = ((lx + px * half, ly + py * half), (lx - px * half, ly - py * half));
+            let k = tail_length * 0.22;
+            let m1 = ((b1.0 + tip.0) / 2.0 + px * k * 0.35, (b1.1 + tip.1) / 2.0 + py * k * 0.35);
+            let m2 = ((b2.0 + tip.0) / 2.0 + px * k * 0.55, (b2.1 + tip.1) / 2.0 + py * k * 0.55);
+            let mut tail = PathBuilder::new();
+            tail.move_to(b1.0, b1.1);
+            tail.quad_to(m1.0, m1.1, tip.0, tip.1);
+            tail.quad_to(m2.0, m2.1, b2.0, b2.1);
+            tail.close();
+            let Some(tail) = tail.finish() else { return };
+            let mut dot = PathBuilder::new();
+            if let Some(rect) = SkRect::from_xywh(sx - border.max(3.0), sy - border.max(3.0), border.max(3.0) * 2.0, border.max(3.0) * 2.0) {
+                dot.push_oval(rect);
+            }
+            if let Some(dot) = dot.finish() {
+                pixmap.fill_path(&dot, &skia_paint(color), FillRule::Winding, identity, None);
+            }
+            draw_shadow(pixmap, &tail);
+            draw_shadow(pixmap, &lens_path);
+            let band = 3.5 * unit;
+            for path in [&tail, &lens_path] {
+                pixmap.stroke_path(path, &skia_paint(color), &plain_stroke((band + border) * 2.0), identity, None);
+            }
+            for path in [&tail, &lens_path] {
+                pixmap.stroke_path(path, &skia_paint(0x00FF_FFFF), &plain_stroke(band * 2.0), identity, None);
+            }
+            pixmap.fill_path(&tail, &skia_paint(0x00FF_FFFF), FillRule::Winding, identity, None);
+            draw_content(pixmap);
+            draw_badge(pixmap, round_badge.0, round_badge.1, color);
+        }
+        MagnifierStyle::Arrow => {
+            let mut marker = PathBuilder::new();
+            if let Some(rect) = SkRect::from_xywh(sx - src_r, sy - src_r, sw, sw) {
+                marker.push_oval(rect);
+            }
+            if let Some(marker) = marker.finish() {
+                pixmap.stroke_path(&marker, &skia_paint(color), &plain_stroke(border), identity, None);
+            }
+            let (dx, dy) = (lx - sx, ly - sy);
+            let length = dx.hypot(dy).max(1.0);
+            let (ux, uy) = (dx / length, dy / length);
+            let start = (sx + ux * (src_r + 5.0 * unit), sy + uy * (src_r + 5.0 * unit));
+            let end = (lx - ux * (lens_r + 10.0 * unit), ly - uy * (lens_r + 10.0 * unit));
+            let head = (border * 3.2).max(10.0);
+            if (end.0 - start.0) * ux + (end.1 - start.1) * uy > head {
+                let base_point = (end.0 - ux * head, end.1 - uy * head);
+                let mut shaft = PathBuilder::new();
+                shaft.move_to(start.0, start.1);
+                shaft.line_to(base_point.0, base_point.1);
+                if let Some(shaft) = shaft.finish() {
+                    pixmap.stroke_path(&shaft, &skia_paint(color), &plain_stroke(border), identity, None);
+                }
+                let spread = head * 0.6;
+                let mut tip = PathBuilder::new();
+                tip.move_to(end.0, end.1);
+                tip.line_to(base_point.0 - uy * spread, base_point.1 + ux * spread);
+                tip.line_to(base_point.0 + uy * spread, base_point.1 - ux * spread);
+                tip.close();
+                if let Some(tip) = tip.finish() {
+                    pixmap.fill_path(&tip, &skia_paint(color), FillRule::Winding, identity, None);
+                }
+            }
+            draw_shadow(pixmap, &lens_path);
+            draw_content(pixmap);
+            pixmap.stroke_path(&lens_path, &skia_paint(MAGNIFIER_RING), &plain_stroke(border + 4.0), identity, None);
+            pixmap.stroke_path(&lens_path, &skia_paint(MAGNIFIER_RING_EDGE), &plain_stroke(1.0), identity, None);
+            draw_badge(pixmap, round_badge.0, round_badge.1, color);
+        }
+        MagnifierStyle::Cone | MagnifierStyle::Rectcone => {
+            let mut guides = PathBuilder::new();
+            let mut marker = PathBuilder::new();
+            if round {
+                let (dx, dy) = (lx - sx, ly - sy);
+                let distance = dx.hypot(dy);
+                if distance > (lens_r - src_r).abs() + 0.5 {
+                    let angle = dy.atan2(dx);
+                    let spread = ((src_r - lens_r) / distance).acos();
+                    for sign in [1.0, -1.0] {
+                        let t = angle + sign * spread;
+                        guides.move_to(sx + src_r * t.cos(), sy + src_r * t.sin());
+                        guides.line_to(lx + lens_r * t.cos(), ly + lens_r * t.sin());
+                    }
+                }
+                if let Some(rect) = SkRect::from_xywh(sx - src_r, sy - src_r, sw, sw) {
+                    marker.push_oval(rect);
+                }
+            } else {
+                let corners = |cx: f32, cy: f32, w: f32, h: f32| {
+                    [
+                        (cx - w / 2.0, cy - h / 2.0),
+                        (cx + w / 2.0, cy - h / 2.0),
+                        (cx + w / 2.0, cy + h / 2.0),
+                        (cx - w / 2.0, cy + h / 2.0),
+                    ]
+                };
+                let (a, b) = (corners(sx, sy, sw, sh), corners(lx, ly, lw, lh));
+                let (dx, dy) = (lx - sx, ly - sy);
+                let length = dx.hypot(dy).max(1.0);
+                let offsets: Vec<f32> = a
+                    .iter()
+                    .map(|p| ((p.1 - sy) * dx - (p.0 - sx) * dy) / length)
+                    .collect();
+                let pick = |better: fn(f32, f32) -> bool| {
+                    (0..4).fold(0, |best, i| if better(offsets[i], offsets[best]) { i } else { best })
+                };
+                for i in [pick(|x, y| x > y), pick(|x, y| x < y)] {
+                    guides.move_to(a[i].0, a[i].1);
+                    guides.line_to(b[i].0, b[i].1);
+                }
+                if let Some(rect) = SkRect::from_xywh(sx - sw / 2.0, sy - sh / 2.0, sw, sh) {
+                    push_rounded_rectangle(&mut marker, rect, (5.0 * unit).min(sh / 4.0));
+                }
+            }
+            if let Some(guides) = guides.finish() {
+                pixmap.stroke_path(&guides, &skia_alpha_paint(color, 191), &plain_stroke((border * 0.4).max(1.2)), identity, None);
+            }
+            if let Some(marker) = marker.finish() {
+                pixmap.stroke_path(&marker, &skia_paint(color), &plain_stroke((border * 0.65).max(1.5)), identity, None);
+            }
+            draw_shadow(pixmap, &lens_path);
+            draw_content(pixmap);
+            pixmap.stroke_path(&lens_path, &skia_paint(color), &plain_stroke(border), identity, None);
+            if round {
+                draw_badge(pixmap, round_badge.0, round_badge.1, color);
+            } else {
+                draw_badge(pixmap, lx + lw / 2.0 - 22.0 * unit, ly - lh / 2.0, color);
+            }
+        }
+    }
+}
+
 fn skia_paint(color: u32) -> Paint<'static> {
     let rgba = colorref_to_rgba(color);
     let mut paint = Paint::default();
@@ -869,6 +1362,18 @@ fn draw_number_label(
     pixmap: &mut PixmapMut<'_>,
     center: (i32, i32),
     number: u32,
+    font_size: f32,
+    max_width: f32,
+    ink: u32,
+) {
+    draw_text_label(pixmap, center, &number.to_string(), font_size, max_width, ink);
+}
+
+/// Draws a short label centered on `center`, shrinking it to fit `max_width`.
+fn draw_text_label(
+    pixmap: &mut PixmapMut<'_>,
+    center: (i32, i32),
+    label: &str,
     mut font_size: f32,
     max_width: f32,
     ink: u32,
@@ -876,7 +1381,6 @@ fn draw_number_label(
     let Some(font) = annotation_font() else {
         return;
     };
-    let label = number.to_string();
     let layout = |size| {
         let mut cursor: f32 = 0.0;
         let (mut left, mut top, mut right, mut bottom) = (i32::MAX, i32::MAX, i32::MIN, i32::MIN);
@@ -1358,6 +1862,13 @@ fn editor_objects(annotations: &[NativeAnnotation], area: RectInfo) -> Vec<serde
                 json!({"type": "mosaic", "x": x, "y": y, "width": width, "height": height,
                     "blockSize": block_size, "color": "#000000", "strokeWidth": 1})
             }
+            NativeAnnotation::Magnifier { style, source_x, source_y, source_width, source_height,
+                lens_x, lens_y, scale, badge, shadow, stroke_width, color } => {
+                json!({"type": "magnifier", "style": style, "sx": x(source_x), "sy": y(source_y),
+                    "sw": source_width, "sh": source_height, "lx": x(lens_x), "ly": y(lens_y),
+                    "scale": scale, "badge": badge, "shadow": shadow,
+                    "color": hex(color), "strokeWidth": stroke_width})
+            }
         };
         object["id"] = json!(format!("capture-{index}"));
         object
@@ -1430,8 +1941,9 @@ fn path_string(path: PathBuf) -> String {
 mod platform {
     use super::{
         apply_native_annotations, crop_rgba, curved_arrow_points, frame_difference, locate_frame,
-        number_ink, push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
-        NativeAnnotation, NumberShape, SelectedArea,
+        format_magnifier_scale, next_magnifier_scale, number_ink, place_magnifier_lens,
+        push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
+        MagnifierGeometry, MagnifierStyle, NativeAnnotation, NumberShape, SelectedArea,
     };
     use crate::capture::RectInfo;
     use std::{
@@ -1455,7 +1967,7 @@ mod platform {
                 SetTextColor, SetWindowRgn, StretchDIBits, TextOutW, ANTIALIASED_QUALITY,
                 BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, FONT_CHARSET,
                 FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HDC, HGDIOBJ,
-                NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF, SRCCOPY,
+                NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF, SRCCOPY, SelectClipRgn,
                 TRANSPARENT,
             },
             System::LibraryLoader::GetModuleHandleW,
@@ -1675,6 +2187,10 @@ mod platform {
         number_input: Option<NumberInput>,
         freehand_points: Vec<(i32, i32)>,
         next_number: u32,
+        magnifier_style: MagnifierStyle,
+        magnifier_scale: f32,
+        magnifier_badge: bool,
+        magnifier_shadow: bool,
         caret_visible: bool,
         long_capture: Option<LongCaptureState>,
         sender: Option<mpsc::Sender<Option<SelectedArea>>>,
@@ -1692,6 +2208,15 @@ mod platform {
     enum AnnotationProperty {
         OutlineColor,
         OutlineWidth(i32),
+        Magnifier(MagnifierChange),
+    }
+
+    #[derive(Clone, Copy)]
+    enum MagnifierChange {
+        Style,
+        Scale,
+        Badge,
+        Shadow,
     }
 
     struct LongCaptureState {
@@ -1749,6 +2274,7 @@ mod platform {
         Mosaic,
         Eraser,
         Line,
+        Magnifier,
     }
 
     impl AnnotationTool {
@@ -1792,6 +2318,7 @@ mod platform {
         ToolbarButton::Tool(AnnotationTool::Number),
         ToolbarButton::Tool(AnnotationTool::RoundedNumber),
         ToolbarButton::Tool(AnnotationTool::Mosaic),
+        ToolbarButton::Tool(AnnotationTool::Magnifier),
         ToolbarButton::Tool(AnnotationTool::Eraser),
         ToolbarButton::Color,
         ToolbarButton::Thickness,
@@ -1800,7 +2327,7 @@ mod platform {
         ToolbarButton::Redo,
         ToolbarButton::Delete,
     ];
-    const TOOLBAR_COLOR_INDEX: usize = 14;
+    const TOOLBAR_COLOR_INDEX: usize = 15;
     const CAPTURE_BUTTON_COUNT: usize = 4;
     const TOOL_SIZE: i32 = 44;
 
@@ -1899,6 +2426,79 @@ mod platform {
                     }
                 }
                 ColorTarget::NumberLabel => self.set_number_colors(self.number_colors().0, chosen),
+            }
+        }
+
+        /// Style, scale, label and shadow of the selected magnifier, or of the next one.
+        fn magnifier_settings(&self) -> (MagnifierStyle, f32, bool, bool) {
+            match self.selected_object() {
+                Some(NativeAnnotation::Magnifier {
+                    style,
+                    scale,
+                    badge,
+                    shadow,
+                    ..
+                }) => (style, scale, badge, shadow),
+                _ => (
+                    self.magnifier_style,
+                    self.magnifier_scale,
+                    self.magnifier_badge,
+                    self.magnifier_shadow,
+                ),
+            }
+        }
+
+        fn change_magnifier(&mut self, change: MagnifierChange) {
+            let (style, scale, badge, shadow) = self.magnifier_settings();
+            let (style, scale, badge, shadow) = match change {
+                MagnifierChange::Style => (style.next(), scale, badge, shadow),
+                MagnifierChange::Scale => (style, next_magnifier_scale(scale), badge, shadow),
+                MagnifierChange::Badge => (style, scale, !badge, shadow),
+                MagnifierChange::Shadow => (style, scale, badge, !shadow),
+            };
+            self.magnifier_style = style;
+            self.magnifier_scale = scale;
+            self.magnifier_badge = badge;
+            self.magnifier_shadow = shadow;
+            let Some(index) = self.selected_annotation else {
+                return;
+            };
+            if !matches!(self.annotations[index], NativeAnnotation::Magnifier { .. }) {
+                return;
+            }
+            self.save_undo();
+            let area = self.selection;
+            if let NativeAnnotation::Magnifier {
+                style: current_style,
+                source_x,
+                source_y,
+                source_width,
+                source_height,
+                lens_x,
+                lens_y,
+                scale: current_scale,
+                badge: current_badge,
+                shadow: current_shadow,
+                ..
+            } = &mut self.annotations[index]
+            {
+                // The in-place lens sits on its area; others need a spot beside it.
+                if (*current_style == MagnifierStyle::Inplace) != (style == MagnifierStyle::Inplace)
+                    || *current_scale != scale
+                {
+                    if let Some(area) = area {
+                        (*lens_x, *lens_y) = place_magnifier_lens(
+                            style,
+                            (*source_x, *source_y, *source_width, *source_height),
+                            scale,
+                            area,
+                        );
+                    }
+                }
+                *current_style = style;
+                *current_scale = scale;
+                *current_badge = badge;
+                *current_shadow = shadow;
             }
         }
 
@@ -2231,6 +2831,10 @@ mod platform {
             number_input: None,
             freehand_points: Vec::new(),
             next_number: 1,
+            magnifier_style: MagnifierStyle::Cone,
+            magnifier_scale: 2.0,
+            magnifier_badge: true,
+            magnifier_shadow: true,
             caret_visible: true,
             long_capture: None,
             sender: Some(sender),
@@ -2366,7 +2970,9 @@ mod platform {
                                 .properties
                                 .is_some_and(|rect| point_in_rect(point, rect))
                             {
-                                match hit_annotation_property(point, &layout) {
+                                let magnifier =
+                                    state.annotation_tool == Some(AnnotationTool::Magnifier);
+                                match hit_annotation_property(point, &layout, magnifier) {
                                     Some(AnnotationProperty::OutlineColor) => {
                                         state.color_target = (state.color_target
                                             != Some(ColorTarget::Outline))
@@ -2375,6 +2981,10 @@ mod platform {
                                     Some(AnnotationProperty::OutlineWidth(step)) => {
                                         state.color_target = None;
                                         state.adjust_text_outline(step);
+                                    }
+                                    Some(AnnotationProperty::Magnifier(change)) => {
+                                        state.color_target = None;
+                                        state.change_magnifier(change);
                                     }
                                     None => state.color_target = None,
                                 }
@@ -2601,6 +3211,19 @@ mod platform {
                                         AnnotationTool::for_number(shape)
                                     }
                                     NativeAnnotation::Mosaic { .. } => AnnotationTool::Mosaic,
+                                    NativeAnnotation::Magnifier {
+                                        style,
+                                        scale,
+                                        badge,
+                                        shadow,
+                                        ..
+                                    } => {
+                                        state.magnifier_style = style;
+                                        state.magnifier_scale = scale;
+                                        state.magnifier_badge = badge;
+                                        state.magnifier_shadow = shadow;
+                                        AnnotationTool::Magnifier
+                                    }
                                 });
                                 if let Some(style) = native_line_style(state.annotations[index]) {
                                     state.line_style = style;
@@ -3839,7 +4462,11 @@ mod platform {
         let toolbar_width = columns * TOOL_SIZE;
         let toolbar_height = ((count + columns - 1) / columns) * TOOL_SIZE;
         let show_properties =
-            state.long_capture.is_none() && state.annotation_tool == Some(AnnotationTool::Text);
+            state.long_capture.is_none()
+                && matches!(
+                    state.annotation_tool,
+                    Some(AnnotationTool::Text | AnnotationTool::Magnifier)
+                );
         let total_height = toolbar_height + if show_properties { TOOL_SIZE } else { 0 };
         let right = monitor.x + monitor.width;
         let bottom = monitor.y + monitor.height;
@@ -3915,10 +4542,44 @@ mod platform {
         )
     }
 
+    fn magnifier_cells(panel: RECT) -> [RECT; 4] {
+        const WIDTHS: [i32; 4] = [212, 112, 112, 112];
+        let available = (panel.right - panel.left - 20).max(40);
+        let total: i32 = WIDTHS.iter().sum();
+        let factor = (available as f32 / total as f32).min(1.0);
+        let mut left = panel.left + 4;
+        let mut cells = [RECT::default(); 4];
+        for (cell, width) in cells.iter_mut().zip(WIDTHS) {
+            let width = ((width as f32 * factor) as i32).max(10);
+            *cell = RECT {
+                left,
+                top: panel.top + 4,
+                right: left + width,
+                bottom: panel.bottom - 4,
+            };
+            left += width + 4;
+        }
+        cells
+    }
+
     fn hit_annotation_property(
         point: (i32, i32),
         layout: &ToolbarLayout,
+        magnifier: bool,
     ) -> Option<AnnotationProperty> {
+        if magnifier {
+            let changes = [
+                MagnifierChange::Style,
+                MagnifierChange::Scale,
+                MagnifierChange::Badge,
+                MagnifierChange::Shadow,
+            ];
+            return magnifier_cells(layout.properties?)
+                .into_iter()
+                .zip(changes)
+                .find(|(cell, _)| point_in_rect(point, *cell))
+                .map(|(_, change)| AnnotationProperty::Magnifier(change));
+        }
         let (first, second) = property_cells(layout.properties?);
         if point_in_rect(point, first) {
             return Some(AnnotationProperty::OutlineColor);
@@ -4075,6 +4736,10 @@ mod platform {
                 "Rounded rectangle number · Double-click an object to edit",
             ),
             ToolbarButton::Tool(AnnotationTool::Mosaic) => ("馬賽克", "Mosaic"),
+            ToolbarButton::Tool(AnnotationTool::Magnifier) => (
+                "局部放大鏡 · 拖曳框選要放大的區域",
+                "Magnifier · Drag over the area to magnify",
+            ),
             ToolbarButton::Tool(AnnotationTool::Eraser) => ("橡皮擦", "Eraser"),
             ToolbarButton::Color if state.number_tool_active() => {
                 ("選擇編號背景色", "Choose number background")
@@ -4392,6 +5057,31 @@ mod platform {
         FillRect(dc, &panel, brush);
         DeleteObject(brush.into());
         let label = |zh, en| if state.english { en } else { zh };
+        if state.annotation_tool == Some(AnnotationTool::Magnifier) {
+            let (style, scale, badge, shadow) = state.magnifier_settings();
+            let cells = magnifier_cells(panel);
+            let texts = [
+                format!("{}{}", label("樣式：", "Style: "), style.label(state.english)),
+                format!(
+                    "{}{}",
+                    label("倍率：", "Zoom: "),
+                    format_magnifier_scale(scale)
+                ),
+                label("倍率標籤", "Zoom label").to_string(),
+                label("陰影", "Shadow").to_string(),
+            ];
+            with_smoothed_property_font(dc, || {
+                for (index, (cell, text)) in cells.iter().zip(texts.iter()).enumerate() {
+                    let checked = match index {
+                        2 => Some(badge),
+                        3 => Some(shadow),
+                        _ => None,
+                    };
+                    draw_magnifier_cell(dc, state, *cell, text, checked);
+                }
+            });
+            return;
+        }
         let (first, second) = property_cells(panel);
         let (color, width) = state.text_outline();
         with_smoothed_property_font(dc, || {
@@ -4412,6 +5102,74 @@ mod platform {
             );
             draw_thickness_spinner(dc, outline_spinner(second), state.cursor_position, width);
         });
+    }
+
+    unsafe fn draw_magnifier_cell(
+        dc: HDC,
+        state: &SelectorState,
+        cell: RECT,
+        text: &str,
+        checked: Option<bool>,
+    ) {
+        // Text #252525 on #FFFFFF (15.3:1) or hover #E0EDE6 (12.6:1).
+        let background = if point_in_rect(state.cursor_position, cell) {
+            0x00E6_ED_E0
+        } else {
+            0x00FF_FFFF
+        };
+        let border = CreateSolidBrush(COLORREF(0x0076_7676));
+        let brush = CreateSolidBrush(COLORREF(background));
+        FillRect(dc, &cell, border);
+        FillRect(
+            dc,
+            &RECT {
+                left: cell.left + 1,
+                top: cell.top + 1,
+                right: cell.right - 1,
+                bottom: cell.bottom - 1,
+            },
+            brush,
+        );
+        DeleteObject(brush.into());
+        let mut text_left = cell.left + 6;
+        if let Some(on) = checked {
+            let center_y = (cell.top + cell.bottom) / 2;
+            let boxed = RECT {
+                left: cell.left + 7,
+                top: center_y - 7,
+                right: cell.left + 21,
+                bottom: center_y + 7,
+            };
+            FillRect(dc, &boxed, border);
+            let inner = CreateSolidBrush(COLORREF(if on { 0x00B4_5F1D } else { 0x00FF_FFFF }));
+            FillRect(
+                dc,
+                &RECT {
+                    left: boxed.left + 1,
+                    top: boxed.top + 1,
+                    right: boxed.right - 1,
+                    bottom: boxed.bottom - 1,
+                },
+                inner,
+            );
+            DeleteObject(inner.into());
+            if on {
+                let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FF_FFFF));
+                let old = SelectObject(dc, pen.into());
+                let _ = MoveToEx(dc, boxed.left + 3, center_y, None);
+                let _ = LineTo(dc, boxed.left + 6, center_y + 3);
+                let _ = LineTo(dc, boxed.right - 3, center_y - 4);
+                SelectObject(dc, old);
+                DeleteObject(pen.into());
+            }
+            text_left = boxed.right + 6;
+        }
+        DeleteObject(border.into());
+        let clip = CreateRectRgn(cell.left + 1, cell.top + 1, cell.right - 1, cell.bottom - 1);
+        SelectClipRgn(dc, Some(clip));
+        draw_property_text(dc, text_left, cell.top + 7, text, 0x0025_2525);
+        SelectClipRgn(dc, None);
+        DeleteObject(clip.into());
     }
 
     unsafe fn draw_property_swatch(
@@ -4566,6 +5324,7 @@ mod platform {
                         AnnotationTool::Number => 5,
                         AnnotationTool::RoundedNumber => 15,
                         AnnotationTool::Mosaic => 6,
+                        AnnotationTool::Magnifier => 21,
                         AnnotationTool::Eraser => 7,
                         AnnotationTool::Line => 14,
                     },
@@ -4979,6 +5738,17 @@ mod platform {
                 path.move_to(22.0, 20.0);
                 path.line_to(22.0, 28.0);
             }
+            21 => {
+                if let Some(rect) = tiny_skia::Rect::from_xywh(10.0, 10.0, 19.0, 19.0) {
+                    path.push_oval(rect);
+                }
+                path.move_to(26.5, 26.5);
+                path.line_to(34.0, 34.0);
+                path.move_to(15.0, 19.5);
+                path.line_to(24.0, 19.5);
+                path.move_to(19.5, 15.0);
+                path.line_to(19.5, 24.0);
+            }
             _ => {}
         }
         if index != 8 {
@@ -5046,6 +5816,7 @@ mod platform {
                 | NativeAnnotation::Freehand { stroke_width, .. } => stroke_width + 2,
                 NativeAnnotation::Arrow { stroke_width, .. } => stroke_width * 4 + 2,
                 NativeAnnotation::Number { .. } => 3,
+                NativeAnnotation::Magnifier { stroke_width, .. } => stroke_width * 2 + 28,
                 _ => 0,
             };
             left = left.min(bounds.x - padding);
@@ -5057,10 +5828,16 @@ mod platform {
         top = top.max(selection.y);
         right = right.min(selection.x + selection.width);
         bottom = bottom.min(selection.y + selection.height);
-        // Mosaic averages complete blocks, so its render must retain the surrounding pixels.
+        // Mosaic averages complete blocks and a magnifier samples pixels elsewhere,
+        // so their render must retain the surrounding pixels.
         if !annotations
             .iter()
-            .any(|annotation| matches!(annotation, NativeAnnotation::Mosaic { .. }))
+            .any(|annotation| {
+                matches!(
+                    annotation,
+                    NativeAnnotation::Mosaic { .. } | NativeAnnotation::Magnifier { .. }
+                )
+            })
         {
             left = left.max(dirty.left);
             top = top.max(dirty.top);
@@ -5153,6 +5930,36 @@ mod platform {
                 end_y,
                 block_size: state.tool_thickness(),
             }),
+            AnnotationTool::Magnifier => {
+                let (style, scale, badge, shadow) = state.magnifier_settings();
+                let source = (
+                    (start.0 + end_x) / 2,
+                    (start.1 + end_y) / 2,
+                    (end_x - start.0).abs().max(8),
+                    (end_y - start.1).abs().max(8),
+                );
+                let area = state.selection.unwrap_or(RectInfo {
+                    x: 0,
+                    y: 0,
+                    width: state.width,
+                    height: state.height,
+                });
+                let (lens_x, lens_y) = place_magnifier_lens(style, source, scale, area);
+                Some(NativeAnnotation::Magnifier {
+                    style,
+                    source_x: source.0,
+                    source_y: source.1,
+                    source_width: source.2,
+                    source_height: source.3,
+                    lens_x,
+                    lens_y,
+                    scale,
+                    badge,
+                    shadow,
+                    stroke_width: state.stroke_width.clamp(1, 32),
+                    color: state.current_color,
+                })
+            }
             AnnotationTool::Text
             | AnnotationTool::Number
             | AnnotationTool::RoundedNumber
@@ -5438,6 +6245,14 @@ mod platform {
                 width: (end_x - start_x).abs(),
                 height: (end_y - start_y).abs(),
             },
+            NativeAnnotation::Magnifier { .. } => MagnifierGeometry::of(annotation)
+                .map(|geometry| geometry.bounds())
+                .unwrap_or(RectInfo {
+                    x: 0,
+                    y: 0,
+                    width: 0,
+                    height: 0,
+                }),
             NativeAnnotation::Freehand {
                 points_x,
                 points_y,
@@ -5539,6 +6354,10 @@ mod platform {
                 control_y,
                 ..
             } => vec![(start_x, start_y), (control_x, control_y), (end_x, end_y)],
+            NativeAnnotation::Magnifier { .. } => magnifier_handles(annotation)
+                .into_iter()
+                .map(|(point, _)| point)
+                .collect(),
             NativeAnnotation::Text { .. }
             | NativeAnnotation::Freehand { .. }
             | NativeAnnotation::Number { .. }
@@ -5612,6 +6431,7 @@ mod platform {
                         ((end_x, end_y), AnnotationHandle::End),
                         ((control_x, control_y), AnnotationHandle::Curve),
                     ],
+                    NativeAnnotation::Magnifier { .. } => magnifier_handles(*annotation),
                     NativeAnnotation::Text { .. }
                     | NativeAnnotation::Freehand { .. }
                     | NativeAnnotation::Number { .. }
@@ -5830,7 +6650,92 @@ mod platform {
                 end_y: point.1,
                 block_size,
             },
+            NativeAnnotation::Magnifier { .. } => adjust_magnifier(annotation, handle, point),
             NativeAnnotation::Freehand { .. } => annotation,
+        }
+    }
+
+    fn magnifier_handles(annotation: NativeAnnotation) -> Vec<((i32, i32), AnnotationHandle)> {
+        let Some(geometry) = MagnifierGeometry::of(annotation) else {
+            return Vec::new();
+        };
+        let resize = (
+            (geometry.lens_x + geometry.lens_width / 2.0).round() as i32,
+            (geometry.lens_y + geometry.lens_height / 2.0).round() as i32,
+        );
+        let source = (
+            geometry.source_x.round() as i32,
+            geometry.source_y.round() as i32,
+        );
+        if geometry.style == MagnifierStyle::Inplace {
+            vec![(resize, AnnotationHandle::End)]
+        } else {
+            vec![
+                (source, AnnotationHandle::Start),
+                (resize, AnnotationHandle::End),
+            ]
+        }
+    }
+
+    fn adjust_magnifier(
+        annotation: NativeAnnotation,
+        handle: AnnotationHandle,
+        point: (i32, i32),
+    ) -> NativeAnnotation {
+        let NativeAnnotation::Magnifier {
+            style,
+            source_x,
+            source_y,
+            source_width,
+            source_height,
+            lens_x,
+            lens_y,
+            scale,
+            badge,
+            shadow,
+            stroke_width,
+            color,
+        } = annotation
+        else {
+            return annotation;
+        };
+        let Some(geometry) = MagnifierGeometry::of(annotation) else {
+            return annotation;
+        };
+        let (mut sx, mut sy, mut sw, mut sh) = (source_x, source_y, source_width, source_height);
+        let (mut lx, mut ly) = (lens_x, lens_y);
+        match handle {
+            AnnotationHandle::Start => {
+                sx = point.0;
+                sy = point.1;
+                if style == MagnifierStyle::Inplace {
+                    lx = sx;
+                    ly = sy;
+                }
+            }
+            _ => {
+                let half_w = (geometry.lens_width / 2.0).max(1.0);
+                let half_h = (geometry.lens_height / 2.0).max(1.0);
+                let ratio_x = (point.0 as f32 - geometry.lens_x).abs() / half_w;
+                let ratio_y = (point.1 as f32 - geometry.lens_y).abs() / half_h;
+                let ratio = ratio_x.max(ratio_y).clamp(0.2, 8.0);
+                sw = ((geometry.source_width * ratio).round() as i32).clamp(8, 4000);
+                sh = ((geometry.source_height * ratio).round() as i32).clamp(8, 4000);
+            }
+        }
+        NativeAnnotation::Magnifier {
+            style,
+            source_x: sx,
+            source_y: sy,
+            source_width: sw,
+            source_height: sh,
+            lens_x: lx,
+            lens_y: ly,
+            scale,
+            badge,
+            shadow,
+            stroke_width,
+            color,
         }
     }
 
@@ -6032,6 +6937,37 @@ mod platform {
                 end_y: end_y + dy,
                 block_size,
             },
+            NativeAnnotation::Magnifier {
+                style,
+                source_x,
+                source_y,
+                source_width,
+                source_height,
+                lens_x,
+                lens_y,
+                scale,
+                badge,
+                shadow,
+                stroke_width,
+                color,
+            } => {
+                // Dragging moves the callout lens; the magnified spot stays put.
+                let inplace = style == MagnifierStyle::Inplace;
+                NativeAnnotation::Magnifier {
+                    style,
+                    source_x: if inplace { source_x + dx } else { source_x },
+                    source_y: if inplace { source_y + dy } else { source_y },
+                    source_width,
+                    source_height,
+                    lens_x: lens_x + dx,
+                    lens_y: lens_y + dy,
+                    scale,
+                    badge,
+                    shadow,
+                    stroke_width,
+                    color,
+                }
+            }
         }
     }
 
@@ -6039,6 +6975,7 @@ mod platform {
         match annotation {
             NativeAnnotation::Rectangle { stroke_width, .. }
             | NativeAnnotation::Arrow { stroke_width, .. }
+            | NativeAnnotation::Magnifier { stroke_width, .. }
             | NativeAnnotation::Ellipse { stroke_width, .. } => {
                 *stroke_width = (*stroke_width + step).clamp(1, 32);
             }
@@ -6062,6 +6999,7 @@ mod platform {
             NativeAnnotation::Rectangle { stroke_width, .. }
             | NativeAnnotation::Ellipse { stroke_width, .. }
             | NativeAnnotation::Freehand { stroke_width, .. }
+            | NativeAnnotation::Magnifier { stroke_width, .. }
             | NativeAnnotation::Arrow { stroke_width, .. } => stroke_width,
             NativeAnnotation::Text { font_size, .. } => font_size,
             NativeAnnotation::Number { size, .. } => size,
@@ -6096,6 +7034,7 @@ mod platform {
             | NativeAnnotation::Ellipse { color, .. }
             | NativeAnnotation::Text { color, .. }
             | NativeAnnotation::Freehand { color, .. }
+            | NativeAnnotation::Magnifier { color, .. }
             | NativeAnnotation::Number { color, .. } => color,
             NativeAnnotation::Mosaic { .. } => return,
         };
@@ -6183,6 +7122,10 @@ mod platform {
                         distance_to_segment(point, curve(t0), curve(t1))
                             <= f64::from(stroke_width * 2 + 8)
                     }),
+                    NativeAnnotation::Magnifier { .. } => MagnifierGeometry::of(*annotation)
+                        .is_some_and(|geometry| {
+                            geometry.lens_contains(point) || geometry.source_contains(point)
+                        }),
                     NativeAnnotation::Ellipse {
                         start_x,
                         start_y,
