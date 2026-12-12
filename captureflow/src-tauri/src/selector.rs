@@ -274,12 +274,15 @@ fn frame_difference(first: &[u8], second: &[u8]) -> f64 {
 
 /// Finds where the live `current` viewport sits inside the stitched image, in
 /// rows from its top, or `None` when it cannot be matched reliably. The search
-/// covers both directions around `last`, the previous viewport position, so
-/// scrolling back up and down again re-locates the page instead of appending
-/// duplicates; only rows below the end of the stitched image are new. The
-/// unmoved position is preferred on ties so small changes on mostly white pages
-/// are not taken as a scroll. Every row is tried because detailed images only
-/// line up at the exact offset.
+/// first covers both directions around `last`, the previous viewport position,
+/// so scrolling back up and down again re-locates the page; when that fails
+/// (a fast scroll or a lost position) the whole stitched image is searched.
+/// Only rows below the end of the stitched image are new.
+///
+/// A position is scored by the share of sampled pixels that clearly differ,
+/// so animated ads, carets or lazy images change the score only by their area
+/// instead of failing the match; the mean difference breaks ties. The unmoved
+/// position is preferred unless another one is clearly better.
 fn locate_frame(
     stitched: &[u8],
     current: &[u8],
@@ -288,7 +291,7 @@ fn locate_frame(
     last: usize,
 ) -> Option<usize> {
     let row = width * 4;
-    if height < 2 || width < 2 || row == 0 {
+    if height < 2 || width < 2 {
         return None;
     }
     let total = stitched.len() / row;
@@ -300,50 +303,59 @@ fn locate_frame(
     let columns = (width / 40).max(4);
     let score = |offset: usize, step: usize| {
         let rows = height.min(total - offset);
+        let mut mismatched = 0u64;
         let mut difference = 0u64;
         let mut samples = 0u64;
         for y in (0..rows).step_by(step) {
             for x in (width / 10..(width * 9 / 10).max(width / 10 + 1)).step_by(columns) {
                 let a = (offset + y) * row + x * 4;
                 let b = y * row + x * 4;
-                difference += stitched[a].abs_diff(current[b]) as u64;
-                difference += stitched[a + 1].abs_diff(current[b + 1]) as u64;
-                difference += stitched[a + 2].abs_diff(current[b + 2]) as u64;
-                samples += 3;
+                let red = stitched[a].abs_diff(current[b]);
+                let green = stitched[a + 1].abs_diff(current[b + 1]);
+                let blue = stitched[a + 2].abs_diff(current[b + 2]);
+                if red.max(green).max(blue) > 32 {
+                    mismatched += 1;
+                }
+                difference += red as u64 + green as u64 + blue as u64;
+                samples += 1;
             }
         }
-        difference as f64 / samples.max(1) as f64
+        let samples = samples.max(1) as f64;
+        mismatched as f64 / samples + difference as f64 / samples / 3000.0
     };
     let highest = total - min_overlap;
     let last = last.min(highest);
-    let reach = height - min_overlap;
-    let low = last.saturating_sub(reach);
-    let high = (last + reach).min(highest);
-    // Coarse pass over every offset with about 200 sampled rows, then a dense
-    // pass over every row near the winner, which settles one-row differences.
+    // Coarse pass with about 200 sampled rows, then a dense pass over every
+    // row near the winner, which settles one-row differences.
     let coarse = (height / 200).max(1);
-    let mut best = (f64::MAX, last);
-    for offset in low..=high {
-        let value = score(offset, coarse);
-        if value < best.0 {
-            best = (value, offset);
+    let search = |low: usize, high: usize, stride: usize| {
+        let mut best = (f64::MAX, low);
+        for offset in (low..=high).step_by(stride) {
+            let value = score(offset, coarse);
+            if value < best.0 {
+                best = (value, offset);
+            }
         }
-    }
-    let span = coarse * 2 + 2;
-    let mut fine = (f64::MAX, best.1);
-    for offset in best.1.saturating_sub(span).max(low)..=(best.1 + span).min(high) {
-        let value = score(offset, 1);
-        if value < fine.0 {
-            fine = (value, offset);
+        let span = coarse * 2 + stride + 2;
+        let mut fine = (f64::MAX, best.1);
+        for offset in best.1.saturating_sub(span).max(low)..=(best.1 + span).min(high) {
+            let value = score(offset, 1);
+            if value < fine.0 {
+                fine = (value, offset);
+            }
         }
-    }
-    let unmoved = score(last, 1);
-    let best = if fine.0 > unmoved - 0.5 {
-        (unmoved, last)
-    } else {
         fine
     };
-    (best.0 <= 22.0).then_some(best.1)
+    let reach = height - min_overlap;
+    let mut best = search(last.saturating_sub(reach), (last + reach).min(highest), 1);
+    let unmoved = score(last, 1);
+    if best.0 > unmoved - 0.01 {
+        best = (unmoved, last);
+    }
+    if best.0 > 0.25 {
+        best = search(0, highest, 2);
+    }
+    (best.0 <= 0.25).then_some(best.1)
 }
 
 pub fn repeat_last_area(app: AppHandle) -> Result<SelectionSnapshot, String> {
