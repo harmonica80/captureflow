@@ -127,7 +127,15 @@ func renderingTests()throws->J {
         try check(n(shifted,"sx")==520 && n(shifted,"lx")==g.lx-100,"export shifts the source and lens together")
         canvas.selected=canvas.objects.count-1
         canvas.changeMagnifier("style:arrow");try check(str(canvas.objects.last!,"style")=="arrow","style button restyles the selected magnifier")
-        canvas.changeMagnifier("scale");try check(n(canvas.objects.last!,"scale")==3,"zoom cell cycles the selected magnifier")
+        canvas.changeMagnifier("menu");try check(canvas.magnifierMenu,"zoom drop-down opens its menu")
+        if let l=canvas.toolbarLayout() {
+            let items=canvas.magnifierMenuItems(l)
+            try check(items.count==4,"zoom menu lists four zoom levels")
+            try snapshot("native-magnifier-menu.png")
+            canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:items[2].midX*canvas.scale,y:items[2].midY*canvas.scale)))
+            canvas.mouseUp(with:event(.leftMouseUp,CGPoint(x:items[2].midX*canvas.scale,y:items[2].midY*canvas.scale)))
+        }
+        try check(!canvas.magnifierMenu && n(canvas.objects.last!,"scale")==3,"choosing 3× in the menu sets the selected magnifier's zoom")
         // With the magnifier tool still active, pressing on the lens moves it instead of drawing a new one.
         let moving=canvas.objects.last!,lensBefore=MagnifierShape(moving),countBefore=canvas.objects.count
         canvas.mouseDown(with:event(.leftMouseDown,CGPoint(x:lensBefore.lx,y:lensBefore.ly)))

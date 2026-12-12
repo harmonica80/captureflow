@@ -207,14 +207,6 @@ const MAGNIFIER_STYLES: [MagnifierStyle; 5] = [
     MagnifierStyle::Bubble,
 ];
 
-fn next_magnifier_scale(scale: f32) -> f32 {
-    MAGNIFIER_SCALES
-        .iter()
-        .copied()
-        .find(|candidate| *candidate > scale + 0.01)
-        .unwrap_or(MAGNIFIER_SCALES[0])
-}
-
 fn format_magnifier_scale(scale: f32) -> String {
     if (scale - scale.round()).abs() < 0.01 {
         format!("{}×", scale.round() as i32)
@@ -2068,10 +2060,9 @@ fn path_string(path: PathBuf) -> String {
 mod platform {
     use super::{
         apply_native_annotations, crop_rgba, curved_arrow_points, format_magnifier_scale,
-        frame_difference, locate_frame, next_magnifier_scale, number_ink, place_magnifier_lens,
-        push_rounded_rectangle, tapered_arrow_points, LineStyle, LongCaptureResult,
-        MagnifierGeometry, MagnifierStyle, NativeAnnotation, NumberShape, SelectedArea,
-        MAGNIFIER_STYLES,
+        frame_difference, locate_frame, number_ink, place_magnifier_lens, push_rounded_rectangle,
+        tapered_arrow_points, LineStyle, LongCaptureResult, MagnifierGeometry, MagnifierStyle,
+        NativeAnnotation, NumberShape, SelectedArea, MAGNIFIER_SCALES, MAGNIFIER_STYLES,
     };
     use crate::capture::RectInfo;
     use std::{
@@ -2091,12 +2082,12 @@ mod platform {
                 Arc, BeginPaint, BitBlt, CombineRgn, CreateCompatibleBitmap, CreateCompatibleDC,
                 CreateFontW, CreatePen, CreateRectRgn, CreateSolidBrush, DeleteDC, DeleteObject,
                 Ellipse, EndPaint, FillRect, GetStockObject, GetTextExtentPoint32W, InvalidateRect,
-                LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectClipRgn, SelectObject,
-                SetBkMode, SetTextColor, SetWindowRgn, StretchDIBits, TextOutW,
-                ANTIALIASED_QUALITY, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS,
-                FONT_CHARSET, FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP,
-                HDC, HGDIOBJ, NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF,
-                SRCCOPY, TRANSPARENT,
+                LineTo, MoveToEx, Polygon, Rectangle, RoundRect, SelectObject, SetBkMode,
+                SetTextColor, SetWindowRgn, StretchDIBits, TextOutW, ANTIALIASED_QUALITY,
+                BITMAPINFO, BITMAPINFOHEADER, BI_RGB, DIB_RGB_COLORS, FONT_CHARSET,
+                FONT_CLIP_PRECISION, FONT_OUTPUT_PRECISION, FONT_QUALITY, HBITMAP, HDC, HGDIOBJ,
+                NULL_BRUSH, NULL_PEN, PAINTSTRUCT, PS_DOT, PS_SOLID, RGN_DIFF, SRCCOPY,
+                TRANSPARENT,
             },
             System::LibraryLoader::GetModuleHandleW,
             UI::{
@@ -2319,6 +2310,7 @@ mod platform {
         magnifier_scale: f32,
         magnifier_badge: bool,
         magnifier_shadow: bool,
+        magnifier_menu: bool,
         caret_visible: bool,
         long_capture: Option<LongCaptureState>,
         sender: Option<mpsc::Sender<Option<SelectedArea>>>,
@@ -2342,7 +2334,8 @@ mod platform {
     #[derive(Clone, Copy)]
     enum MagnifierChange {
         Style(MagnifierStyle),
-        Scale,
+        ToggleMenu,
+        Scale(f32),
         Badge,
         Shadow,
     }
@@ -2580,7 +2573,11 @@ mod platform {
             let (style, scale, badge, shadow) = self.magnifier_settings();
             let (style, scale, badge, shadow) = match change {
                 MagnifierChange::Style(next) => (next, scale, badge, shadow),
-                MagnifierChange::Scale => (style, next_magnifier_scale(scale), badge, shadow),
+                MagnifierChange::ToggleMenu => {
+                    self.magnifier_menu = !self.magnifier_menu;
+                    return;
+                }
+                MagnifierChange::Scale(next) => (style, next, badge, shadow),
                 MagnifierChange::Badge => (style, scale, !badge, shadow),
                 MagnifierChange::Shadow => (style, scale, badge, !shadow),
             };
@@ -2963,6 +2960,7 @@ mod platform {
             magnifier_scale: 2.0,
             magnifier_badge: true,
             magnifier_shadow: true,
+            magnifier_menu: false,
             caret_visible: true,
             long_capture: None,
             sender: Some(sender),
@@ -3094,6 +3092,21 @@ mod platform {
                                 }
                             }
                             let layout = annotation_toolbar_layout(selection, state);
+                            if state.magnifier_menu {
+                                // Any click closes the zoom menu; a menu row also picks a zoom.
+                                state.magnifier_menu = false;
+                                let select =
+                                    layout.properties.map(|panel| magnifier_panel(panel).select);
+                                if let Some(scale) = hit_magnifier_menu(point, &layout) {
+                                    state.change_magnifier(MagnifierChange::Scale(scale));
+                                    InvalidateRect(Some(hwnd), None, false);
+                                    return LRESULT(0);
+                                }
+                                if select.is_some_and(|select| point_in_rect(point, select)) {
+                                    InvalidateRect(Some(hwnd), None, false);
+                                    return LRESULT(0);
+                                }
+                            }
                             if layout
                                 .properties
                                 .is_some_and(|rect| point_in_rect(point, rect))
@@ -4672,11 +4685,14 @@ mod platform {
     struct MagnifierPanel {
         label: RECT,
         styles: [RECT; 5],
-        options: [RECT; 3],
+        zoom_label: RECT,
+        select: RECT,
+        badge: RECT,
+        shadow: RECT,
     }
 
-    /// The magnifier row: a "Style" label, five style buttons drawn like the
-    /// toolbar buttons, then the zoom, zoom-label and shadow cells.
+    /// The magnifier row: a "Style" label and five style buttons drawn like the
+    /// toolbar buttons, a zoom drop-down, then plain zoom-label and shadow check boxes.
     fn magnifier_panel(panel: RECT) -> MagnifierPanel {
         const LABEL: i32 = 52;
         let label = RECT {
@@ -4695,24 +4711,57 @@ mod platform {
                 bottom: panel.bottom,
             };
         }
-        let available = (panel.right - styles[4].right - 24).max(30);
-        let width = (available / 3).clamp(10, 112);
-        let mut left = styles[4].right + 12;
-        let mut options = [RECT::default(); 3];
-        for cell in options.iter_mut() {
-            *cell = RECT {
-                left,
-                top: panel.top + 4,
-                right: left + width,
-                bottom: panel.bottom - 4,
-            };
-            left += width + 4;
-        }
+        let row = |left: i32, width: i32| RECT {
+            left,
+            top: panel.top + 8,
+            right: left + width,
+            bottom: panel.bottom - 8,
+        };
+        let zoom_label = row(styles[4].right + 14, 40);
+        let select = row(zoom_label.right + 4, 64);
+        let badge = row(select.right + 18, 104);
+        let shadow = row(badge.right + 12, 76);
         MagnifierPanel {
             label,
             styles,
-            options,
+            zoom_label,
+            select,
+            badge,
+            shadow,
         }
+    }
+
+    const MAGNIFIER_MENU_ITEM: i32 = 24;
+
+    /// The open zoom menu: one row per zoom level, below the drop-down, or above
+    /// it when the toolbar sits near the bottom of the display.
+    fn magnifier_menu(select: RECT, monitor: RectInfo) -> [RECT; 4] {
+        let height = MAGNIFIER_MENU_ITEM * MAGNIFIER_SCALES.len() as i32 + 2;
+        let top = if select.bottom + 2 + height <= monitor.y + monitor.height {
+            select.bottom + 2
+        } else {
+            select.top - 2 - height
+        };
+        let mut items = [RECT::default(); 4];
+        for (index, item) in items.iter_mut().enumerate() {
+            let y = top + 1 + index as i32 * MAGNIFIER_MENU_ITEM;
+            *item = RECT {
+                left: select.left + 1,
+                top: y,
+                right: select.right - 1,
+                bottom: y + MAGNIFIER_MENU_ITEM,
+            };
+        }
+        items
+    }
+
+    fn hit_magnifier_menu(point: (i32, i32), layout: &ToolbarLayout) -> Option<f32> {
+        let select = magnifier_panel(layout.properties?).select;
+        magnifier_menu(select, layout.monitor)
+            .into_iter()
+            .zip(MAGNIFIER_SCALES)
+            .find(|(item, _)| point_in_rect(point, *item))
+            .map(|(_, scale)| scale)
     }
 
     fn hit_annotation_property(
@@ -4728,16 +4777,14 @@ mod platform {
                 .zip(MAGNIFIER_STYLES)
                 .find(|(cell, _)| point_in_rect(point, *cell))
                 .map(|(_, style)| MagnifierChange::Style(style));
-            let option = cells
-                .options
-                .into_iter()
-                .zip([
-                    MagnifierChange::Scale,
-                    MagnifierChange::Badge,
-                    MagnifierChange::Shadow,
-                ])
-                .find(|(cell, _)| point_in_rect(point, *cell))
-                .map(|(_, change)| change);
+            let option = [
+                (cells.select, MagnifierChange::ToggleMenu),
+                (cells.badge, MagnifierChange::Badge),
+                (cells.shadow, MagnifierChange::Shadow),
+            ]
+            .into_iter()
+            .find(|(cell, _)| point_in_rect(point, *cell))
+            .map(|(_, change)| change);
             return style.or(option).map(AnnotationProperty::Magnifier);
         }
         let (first, second) = property_cells(layout.properties?);
@@ -4870,6 +4917,9 @@ mod platform {
         state: &SelectorState,
         selection: RectInfo,
     ) {
+        if state.magnifier_menu {
+            return;
+        }
         let style_hint = (state.annotation_tool == Some(AnnotationTool::Magnifier))
             .then(|| annotation_toolbar_layout(selection, state).properties)
             .flatten()
@@ -5245,15 +5295,6 @@ mod platform {
                     true,
                 );
             }
-            let texts = [
-                format!(
-                    "{}{}",
-                    label("倍率：", "Zoom: "),
-                    format_magnifier_scale(scale)
-                ),
-                label("倍率標籤", "Zoom label").to_string(),
-                label("陰影", "Shadow").to_string(),
-            ];
             with_smoothed_property_font(dc, || {
                 draw_property_text(
                     dc,
@@ -5262,13 +5303,18 @@ mod platform {
                     label("樣式", "Style"),
                     0x0025_2525,
                 );
-                for (index, (cell, text)) in cells.options.iter().zip(texts.iter()).enumerate() {
-                    let checked = match index {
-                        1 => Some(badge),
-                        2 => Some(shadow),
-                        _ => None,
-                    };
-                    draw_magnifier_cell(dc, state, *cell, text, checked);
+                draw_property_text(
+                    dc,
+                    cells.zoom_label.left,
+                    cells.zoom_label.top + 4,
+                    label("倍率", "Zoom"),
+                    0x0025_2525,
+                );
+                draw_magnifier_select(dc, state, cells.select, &format_magnifier_scale(scale));
+                draw_magnifier_checkbox(dc, cells.badge, label("倍率標籤", "Zoom label"), badge);
+                draw_magnifier_checkbox(dc, cells.shadow, label("陰影", "Shadow"), shadow);
+                if state.magnifier_menu {
+                    draw_magnifier_menu(dc, state, &layout, cells.select, scale);
                 }
             });
             return;
@@ -5295,72 +5341,115 @@ mod platform {
         });
     }
 
-    unsafe fn draw_magnifier_cell(
-        dc: HDC,
-        state: &SelectorState,
-        cell: RECT,
-        text: &str,
-        checked: Option<bool>,
-    ) {
-        // Text #252525 on #FFFFFF (15.3:1) or hover #E0EDE6 (12.6:1).
-        let background = if point_in_rect(state.cursor_position, cell) {
+    unsafe fn fill_color(dc: HDC, rect: RECT, color: u32) {
+        let brush = CreateSolidBrush(COLORREF(color));
+        FillRect(dc, &rect, brush);
+        DeleteObject(brush.into());
+    }
+
+    fn inset(rect: RECT, by: i32) -> RECT {
+        RECT {
+            left: rect.left + by,
+            top: rect.top + by,
+            right: rect.right - by,
+            bottom: rect.bottom - by,
+        }
+    }
+
+    /// Zoom drop-down. Text #252525 on white (15.3:1) or hover #E0EDE6 (12.6:1).
+    unsafe fn draw_magnifier_select(dc: HDC, state: &SelectorState, select: RECT, text: &str) {
+        let border = if state.magnifier_menu {
+            0x00B4_5F1D
+        } else {
+            0x0076_7676
+        };
+        fill_color(dc, select, border);
+        let paper = if !state.magnifier_menu && point_in_rect(state.cursor_position, select) {
             0x00E6_ED_E0
         } else {
             0x00FF_FFFF
         };
-        let border = CreateSolidBrush(COLORREF(0x0076_7676));
-        let brush = CreateSolidBrush(COLORREF(background));
-        FillRect(dc, &cell, border);
-        FillRect(
+        fill_color(
             dc,
-            &RECT {
-                left: cell.left + 1,
-                top: cell.top + 1,
-                right: cell.right - 1,
-                bottom: cell.bottom - 1,
-            },
-            brush,
+            inset(select, if state.magnifier_menu { 2 } else { 1 }),
+            paper,
         );
-        DeleteObject(brush.into());
-        let mut text_left = cell.left + 6;
-        if let Some(on) = checked {
-            let center_y = (cell.top + cell.bottom) / 2;
-            let boxed = RECT {
-                left: cell.left + 7,
-                top: center_y - 7,
-                right: cell.left + 21,
-                bottom: center_y + 7,
-            };
-            FillRect(dc, &boxed, border);
-            let inner = CreateSolidBrush(COLORREF(if on { 0x00B4_5F1D } else { 0x00FF_FFFF }));
-            FillRect(
+        draw_property_text(dc, select.left + 8, select.top + 4, text, 0x0025_2525);
+        // Down-pointing caret.
+        let (cx, cy) = (select.right - 12, (select.top + select.bottom) / 2 - 2);
+        for row in 0..4 {
+            fill_color(
                 dc,
-                &RECT {
-                    left: boxed.left + 1,
-                    top: boxed.top + 1,
-                    right: boxed.right - 1,
-                    bottom: boxed.bottom - 1,
+                RECT {
+                    left: cx - 3 + row,
+                    top: cy + row,
+                    right: cx + 4 - row,
+                    bottom: cy + row + 1,
                 },
-                inner,
+                0x0025_2525,
             );
-            DeleteObject(inner.into());
-            if on {
-                let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FF_FFFF));
-                let old = SelectObject(dc, pen.into());
-                let _ = MoveToEx(dc, boxed.left + 3, center_y, None);
-                let _ = LineTo(dc, boxed.left + 6, center_y + 3);
-                let _ = LineTo(dc, boxed.right - 3, center_y - 4);
-                SelectObject(dc, old);
-                DeleteObject(pen.into());
-            }
-            text_left = boxed.right + 6;
         }
-        DeleteObject(border.into());
-        let clip = CreateRectRgn(cell.left + 1, cell.top + 1, cell.right - 1, cell.bottom - 1);
-        SelectClipRgn(dc, Some(clip));
-        draw_property_text(dc, text_left, cell.top + 7, text, 0x0025_2525);
-        SelectClipRgn(dc, None);
-        DeleteObject(clip.into());
+    }
+
+    /// A plain check box with its label, no frame around it.
+    unsafe fn draw_magnifier_checkbox(dc: HDC, rect: RECT, text: &str, on: bool) {
+        let center_y = (rect.top + rect.bottom) / 2;
+        let boxed = RECT {
+            left: rect.left,
+            top: center_y - 7,
+            right: rect.left + 14,
+            bottom: center_y + 7,
+        };
+        fill_color(dc, boxed, if on { 0x00B4_5F1D } else { 0x0076_7676 });
+        if !on {
+            fill_color(dc, inset(boxed, 1), 0x00FF_FFFF);
+        } else {
+            let pen = CreatePen(PS_SOLID, 2, COLORREF(0x00FF_FFFF));
+            let old = SelectObject(dc, pen.into());
+            let _ = MoveToEx(dc, boxed.left + 3, center_y, None);
+            let _ = LineTo(dc, boxed.left + 6, center_y + 3);
+            let _ = LineTo(dc, boxed.right - 3, center_y - 4);
+            SelectObject(dc, old);
+            DeleteObject(pen.into());
+        }
+        draw_property_text(dc, boxed.right + 6, rect.top + 4, text, 0x0025_2525);
+    }
+
+    /// Open zoom menu. The current zoom is white on #1D5FB4 (6.7:1); the hovered
+    /// row is #252525 on #E0EDE6 (12.6:1).
+    unsafe fn draw_magnifier_menu(
+        dc: HDC,
+        state: &SelectorState,
+        layout: &ToolbarLayout,
+        select: RECT,
+        scale: f32,
+    ) {
+        let items = magnifier_menu(select, layout.monitor);
+        let frame = RECT {
+            left: select.left,
+            top: items[0].top - 1,
+            right: select.right,
+            bottom: items[3].bottom + 1,
+        };
+        fill_color(dc, frame, 0x0076_7676);
+        for (item, candidate) in items.iter().zip(MAGNIFIER_SCALES) {
+            let current = (candidate - scale).abs() < 0.01;
+            let (paper, ink) = if current {
+                (0x00B4_5F1D, 0x00FF_FFFF)
+            } else if point_in_rect(state.cursor_position, *item) {
+                (0x00E6_ED_E0, 0x0025_2525)
+            } else {
+                (0x00FF_FFFF, 0x0025_2525)
+            };
+            fill_color(dc, *item, paper);
+            draw_property_text(
+                dc,
+                item.left + 7,
+                item.top + 2,
+                &format_magnifier_scale(candidate),
+                ink,
+            );
+        }
     }
 
     unsafe fn draw_property_swatch(

@@ -121,7 +121,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var numberEdit:(index:Int,digits:String,replace:Bool)?
     var notice:String?
     var labelAutomatic=false
-    var magnifierStyle="cone",magnifierScale=2.0,magnifierBadge=true,magnifierShadow=true
+    var magnifierStyle="cone",magnifierScale=2.0,magnifierBadge=true,magnifierShadow=true,magnifierMenu=false
     var lensCache:(key:String,image:CGImage)?
     var english:Bool {b(request,"english")}
     var longActive:Bool {stitched != nil}
@@ -221,12 +221,22 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     var magnifierPanelActive:Bool {tool=="magnifier" || (tool==nil && selectedMagnifier != nil)}
     /// The magnifier row, as on Windows: a "Style" label, five style buttons
     /// drawn like toolbar buttons, then the zoom, zoom-label and shadow cells.
-    func magnifierPanel(_ panel:CGRect)->(label:CGRect,styles:[CGRect],options:[CGRect]) {
+    /// The magnifier row, as on Windows: a "Style" label and five style buttons
+    /// drawn like toolbar buttons, a zoom drop-down, then plain check boxes.
+    func magnifierPanel(_ panel:CGRect)->(label:CGRect,styles:[CGRect],zoomLabel:CGRect,select:CGRect,badge:CGRect,shadow:CGRect) {
         let label=CGRect(x:panel.minX+4,y:panel.minY,width:52,height:panel.height)
         let styles=(0..<5).map{CGRect(x:label.maxX+CGFloat($0)*toolSize,y:panel.minY,width:toolSize,height:panel.height)}
-        let width=min(112,max(10,((panel.maxX-styles[4].maxX-24)/3).rounded(.down)))
-        let options=(0..<3).map{CGRect(x:styles[4].maxX+12+CGFloat($0)*(width+4),y:panel.minY+4,width:width,height:panel.height-8)}
-        return (label,styles,options)
+        func row(_ left:CGFloat,_ width:CGFloat)->CGRect {CGRect(x:left,y:panel.minY+8,width:width,height:panel.height-16)}
+        let zoomLabel=row(styles[4].maxX+14,40),select=row(zoomLabel.maxX+4,64)
+        let badge=row(select.maxX+18,104),shadow=row(badge.maxX+12,76)
+        return (label,styles,zoomLabel,select,badge,shadow)
+    }
+    /// Rows of the open zoom menu, below the drop-down or above it near the display's bottom.
+    func magnifierMenuItems(_ l:Layout)->[CGRect] {
+        guard let panel=l.properties else{return []}
+        let select=magnifierPanel(panel).select,item:CGFloat=24,height=item*CGFloat(magnifierScales.count)+2
+        let top=select.maxY+2+height<=l.monitor.maxY ? select.maxY+2 : select.minY-2-height
+        return magnifierScales.indices.map{CGRect(x:select.minX+1,y:top+1+CGFloat($0)*item,width:select.width-2,height:item)}
     }
     func hoveredMagnifierStyle(_ l:Layout)->String? {
         guard magnifierPanelActive,let panel=l.properties else{return nil}
@@ -244,10 +254,12 @@ final class SelectorView:NSView,NSTextFieldDelegate {
     /// "style:<name>", "scale", "badge" or "shadow"; applies to the selected magnifier too.
     func changeMagnifier(_ change:String) {
         switch change {
-        case "scale":magnifierScale=nextMagnifierScale(magnifierScale)
+        case "menu":magnifierMenu.toggle();needsDisplay=true;return
         case "badge":magnifierBadge.toggle()
         case "shadow":magnifierShadow.toggle()
-        default:if change.hasPrefix("style:"){magnifierStyle=String(change.dropFirst(6))}
+        default:
+            if change.hasPrefix("style:"){magnifierStyle=String(change.dropFirst(6))}
+            if change.hasPrefix("scale:"),let value=Double(change.dropFirst(6)){magnifierScale=value}
         }
         guard let i=selectedMagnifier else{needsDisplay=true;return}
         remember()
@@ -432,6 +444,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
         guard let l=toolbarLayout() else{return false}
         if l.bounds.contains(p) || (l.properties?.contains(p) ?? false){return true}
         if colorTarget != nil && paletteRect(l).contains(p){return true}
+        if magnifierMenu && magnifierMenuItems(l).contains(where:{$0.contains(p)}){return true}
         return !longActive && radiusButton(selection!).contains(p)
     }
     override func mouseMoved(with event:NSEvent) {
@@ -460,10 +473,20 @@ final class SelectorView:NSView,NSTextFieldDelegate {
                 }
                 if paletteRect(l).contains(view){return}
             }
+            if magnifierMenu {
+                // Any click closes the zoom menu; a menu row also picks a zoom.
+                magnifierMenu=false;needsDisplay=true
+                if let index=magnifierMenuItems(l).firstIndex(where:{$0.contains(view)}) {
+                    changeMagnifier("scale:\(magnifierScales[index])");return
+                }
+                if let panel=l.properties,magnifierPanel(panel).select.contains(view){return}
+            }
             if let panel=l.properties,panel.contains(view),magnifierPanelActive {
                 let cells=magnifierPanel(panel)
                 if let index=cells.styles.firstIndex(where:{$0.contains(view)}){changeMagnifier("style:"+magnifierStyles[index])}
-                else if let index=cells.options.firstIndex(where:{$0.contains(view)}){changeMagnifier(["scale","badge","shadow"][index])}
+                else if cells.select.contains(view){changeMagnifier("menu")}
+                else if cells.badge.contains(view){changeMagnifier("badge")}
+                else if cells.shadow.contains(view){changeMagnifier("shadow")}
                 needsDisplay=true;return
             }
             if let panel=l.properties,panel.contains(view) {
@@ -809,6 +832,7 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             if let l=toolbarLayout() {
                 drawToolbar(l)
                 if colorTarget != nil{drawPalette(l)}
+                else if magnifierMenu && magnifierPanelActive{drawMagnifierMenu(l)}
                 else if !dragging,let style=hoveredMagnifierStyle(l){drawHint("magnifier-style:"+style,l)}
                 else if !dragging,let button=hitToolbar(pointer,l){drawHint(button,l)}
             }
@@ -972,26 +996,38 @@ final class SelectorView:NSView,NSTextFieldDelegate {
             (chosen ? uiSelected : (cell.contains(pointer) ? uiHover:uiPaper)).setFill();cell.fill()
             drawToolbarGlyph(30+index,cell,uiInk)
         }
-        let texts=[t("倍率：","Zoom: ")+formatMagnifierScale(magnifierScale),t("倍率標籤","Zoom label"),t("陰影","Shadow")]
-        for (index,cell) in cells.options.enumerated() {
-            rgb(0x767676).setFill();cell.fill()
-            (cell.contains(pointer) ? uiHover:NSColor.white).setFill();cell.insetBy(dx:1,dy:1).fill()
-            var textLeft=cell.minX+6
-            if index>=1 {
-                let on=index==1 ? magnifierBadge:magnifierShadow
-                let box=CGRect(x:cell.minX+7,y:cell.midY-7,width:14,height:14)
-                rgb(0x767676).setFill();box.fill()
-                (on ? rgb(0x1d5fb4):NSColor.white).setFill();box.insetBy(dx:1,dy:1).fill()
-                if on {
-                    let check=NSBezierPath();check.lineWidth=2;NSColor.white.setStroke()
-                    check.move(to:CGPoint(x:box.minX+3,y:box.midY));check.line(to:CGPoint(x:box.minX+6,y:box.midY+3))
-                    check.line(to:CGPoint(x:box.maxX-3,y:box.midY-4));check.stroke()
-                }
-                textLeft=box.maxX+6
-            }
-            NSGraphicsContext.saveGraphicsState();NSBezierPath(rect:cell.insetBy(dx:1,dy:1)).addClip()
-            (texts[index] as NSString).draw(at:CGPoint(x:textLeft,y:cell.minY+8),withAttributes:attrs)
-            NSGraphicsContext.restoreGraphicsState()
+        (t("倍率","Zoom") as NSString).draw(at:CGPoint(x:cells.zoomLabel.minX,y:cells.zoomLabel.midY-8),withAttributes:attrs)
+        // Zoom drop-down: #252525 on white (15.3:1) or hover #E0EDE6 (12.6:1).
+        let select=cells.select
+        (magnifierMenu ? rgb(0x1d5fb4):rgb(0x767676)).setFill();select.fill()
+        (!magnifierMenu && select.contains(pointer) ? uiHover:NSColor.white).setFill()
+        select.insetBy(dx:magnifierMenu ? 2:1,dy:magnifierMenu ? 2:1).fill()
+        (formatMagnifierScale(magnifierScale) as NSString).draw(at:CGPoint(x:select.minX+8,y:select.midY-8),withAttributes:attrs)
+        let caret=NSBezierPath(),cx=select.maxX-12,cy=select.midY-2
+        caret.move(to:CGPoint(x:cx-4,y:cy));caret.line(to:CGPoint(x:cx+4,y:cy));caret.line(to:CGPoint(x:cx,y:cy+4));caret.close()
+        uiInk.setFill();caret.fill()
+        // Plain check boxes without a frame around them.
+        for (cell,text,on) in [(cells.badge,t("倍率標籤","Zoom label"),magnifierBadge),(cells.shadow,t("陰影","Shadow"),magnifierShadow)] {
+            let box=CGRect(x:cell.minX,y:cell.midY-7,width:14,height:14)
+            (on ? rgb(0x1d5fb4):rgb(0x767676)).setFill();box.fill()
+            if on {
+                let check=NSBezierPath();check.lineWidth=2;NSColor.white.setStroke()
+                check.move(to:CGPoint(x:box.minX+3,y:box.midY));check.line(to:CGPoint(x:box.minX+6,y:box.midY+3))
+                check.line(to:CGPoint(x:box.maxX-3,y:box.midY-4));check.stroke()
+            } else {NSColor.white.setFill();box.insetBy(dx:1,dy:1).fill()}
+            (text as NSString).draw(at:CGPoint(x:box.maxX+6,y:cell.midY-8),withAttributes:attrs)
+        }
+    }
+    /// Open zoom menu: the current zoom is white on #1D5FB4 (6.7:1), the hovered row #252525 on #E0EDE6.
+    func drawMagnifierMenu(_ l:Layout) {
+        let items=magnifierMenuItems(l)
+        guard let first=items.first,let last=items.last else{return}
+        rgb(0x767676).setFill();CGRect(x:first.minX-1,y:first.minY-1,width:first.width+2,height:last.maxY-first.minY+2).fill()
+        for (item,value) in zip(items,magnifierScales) {
+            let current=abs(value-magnifierScale)<0.01
+            (current ? rgb(0x1d5fb4) : (item.contains(pointer) ? uiHover:NSColor.white)).setFill();item.fill()
+            (formatMagnifierScale(value) as NSString).draw(at:CGPoint(x:item.minX+7,y:item.midY-8),
+                withAttributes:[.font:NSFont.systemFont(ofSize:13),.foregroundColor:current ? NSColor.white:uiInk])
         }
     }
     func drawPalette(_ l:Layout) {
